@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.46"
+PARSER_VERSION = "1.46.1"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -1132,6 +1132,12 @@ class HttpClient:
         self._break_ok_run = 0
         self.abort_event = None      # threading.Event «Стоп» от приложения
         self.stealth_mult = 1.0      # «Тихий режим» ставит 3.0
+        # v1.46.1: настраиваемая пауза перед запросом к форуму.
+        # Именно она даёт «промежуток» между страницами/темами.
+        self.page_delay_min = PAGE_DELAY_MIN
+        self.page_delay_max = PAGE_DELAY_MAX
+        self.fast_delay_min = FAST_DELAY_MIN
+        self.fast_delay_max = FAST_DELAY_MAX
         self.fast_enabled = FAST_PATH_ENABLED_DEFAULT
         self._tls = threading.local()
         self._rate = _RateLimiter(FAST_MIN_INTERVAL)
@@ -1156,6 +1162,30 @@ class HttpClient:
         self.browser_hits = 0
 
     # ── cookies ──────────────────────────────────────────────
+    def apply_request_delays(self, min_s, max_s):
+        """v1.46.1: задаёт паузу перед запросом к форуму.
+
+        Возвращает (min, max) после нормализации. Быстрый путь получает
+        ~40% от этой паузы (он и так ограничен глобальным рейт-лимитером),
+        браузерный — полную. 0 отключает паузу (не рекомендуется: бан).
+        """
+        try:
+            a = float(min_s)
+        except Exception:
+            a = PAGE_DELAY_MIN
+        try:
+            b = float(max_s)
+        except Exception:
+            b = PAGE_DELAY_MAX
+        a = max(0.0, min(120.0, a))
+        b = max(0.0, min(180.0, b))
+        if b < a:
+            a, b = b, a
+        self.page_delay_min, self.page_delay_max = a, b
+        self.fast_delay_min = round(max(0.0, a * 0.4), 1)
+        self.fast_delay_max = round(max(0.0, b * 0.4), 1)
+        return a, b
+
     def set_cookies(self, cookies):
         with self._lock:
             self._cookies = list(cookies or [])
@@ -1476,7 +1506,9 @@ class HttpClient:
             if attempt >= max_attempts:
                 break
             self._rate.wait()
-            time.sleep(random.uniform(FAST_DELAY_MIN, FAST_DELAY_MAX) * self.stealth_mult)
+            _fd = random.uniform(self.fast_delay_min, self.fast_delay_max) * self.stealth_mult
+            get_logger().debug(f"fast: пауза {_fd:.1f}с перед запросом")
+            time.sleep(_fd)
             t0 = time.monotonic()
             try:
                 sess = self._session()
@@ -1763,7 +1795,10 @@ class HttpClient:
 
             time.sleep(min(wait_cooldown, 30.0))
 
-        time.sleep(random.uniform(PAGE_DELAY_MIN, PAGE_DELAY_MAX) * self.stealth_mult)
+        # v1.46.1: пауза настраивается (см. apply_request_delays)
+        _pd = random.uniform(self.page_delay_min, self.page_delay_max) * self.stealth_mult
+        get_logger().info(f"[HTTP] [PAUSE] {_pd:.1f}с перед запросом: {url}")
+        time.sleep(_pd)
 
         for attempt in range(retries):
             try:
@@ -2868,6 +2903,7 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
     total_pages = 0
 
     while url and pages_processed < max_pages:
+        _t_fetch = time.monotonic()
         # v1.45.1: номер страницы и ключ дедупликации берём из РЕАЛЬНОГО URL.
         # Раньше номер инкрементировался, а next_page_url() звался с корнем
         # сайта — из-за этого на последней странице цикл уходил на page-4.
@@ -2935,6 +2971,12 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
             if em and s_page:
                 size_kb = len(html) // 1024
                 em.step_state(s_page, "done", f"{size_kb} КБ")
+
+        # v1.46.1: фактическое время загрузки страницы (без пауз) — видно в логе
+        try:
+            get_logger().debug(f"page {current_page_num}: получено за {time.monotonic() - _t_fetch:.1f}с")
+        except Exception:
+            pass
 
         if current_page_num == 1 and not created_date:
             created_date = extract_thread_creation_date(html)
@@ -8421,11 +8463,30 @@ class SelectiveParserWindow(tk.Toplevel):
                                 font=("Segoe UI", 9), cursor="hand2")
         r_from.pack(side="left", padx=4)
 
+        # v1.46.1: настраиваемая пауза перед запросом к форуму
+        r5 = tk.Frame(top, bg=C["panel"])
+        r5.pack(fill="x", pady=2)
+        tk.Label(r5, text="⏱ Пауза перед запросом (стр./тема), сек:", bg=C["panel"],
+                 fg=C["text"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(6, 4))
+        self.v_delay_min = tk.StringVar(value=f"{PAGE_DELAY_MIN:g}")
+        self.v_delay_max = tk.StringVar(value=f"{PAGE_DELAY_MAX:g}")
+        for var in (self.v_delay_min, self.v_delay_max):
+            tk.Entry(r5, textvariable=var, width=5, bg=C["entry"], fg=C["text"],
+                     insertbackground=C["text"], relief="flat",
+                     font=("Segoe UI", 9), justify="center").pack(side="left", padx=2)
+        tk.Label(r5, text="(от — до; 0 = без паузы, выше риск бана)", bg=C["panel"],
+                 fg=C["sub"], font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
+
         # v1.45: восстанавливаем выбранный режим страниц из config.json
         try:
-            _cfg_pm = self.app.project.load_config().get("selective_page_mode", "")
+            _cfg = self.app.project.load_config()
+            _cfg_pm = _cfg.get("selective_page_mode", "")
             if _cfg_pm in SEL_PAGE_MODES:
                 self.v_page_mode.set(_cfg_pm)
+            if _cfg.get("request_delay_min") is not None:
+                self.v_delay_min.set(str(_cfg["request_delay_min"]))
+            if _cfg.get("request_delay_max") is not None:
+                self.v_delay_max.set(str(_cfg["request_delay_max"]))
         except Exception:
             pass
 
@@ -8667,6 +8728,19 @@ class SelectiveParserWindow(tk.Toplevel):
             docx_fname = "Выборочный результат.docx"
         if not docx_fname.lower().endswith(".docx"):
             docx_fname += ".docx"
+
+        # v1.46.1: темп запросов к форуму (пауза между страницами/темами)
+        try:
+            _dmin = float(str(self.v_delay_min.get()).replace(",", "."))
+            _dmax = float(str(self.v_delay_max.get()).replace(",", "."))
+        except Exception:
+            _dmin, _dmax = PAGE_DELAY_MIN, PAGE_DELAY_MAX
+        _dmin, _dmax = self.app.http.apply_request_delays(_dmin, _dmax)
+        self.v_delay_min.set(f"{_dmin:g}")
+        self.v_delay_max.set(f"{_dmax:g}")
+        self.app.project.save_config({"request_delay_min": _dmin, "request_delay_max": _dmax})
+        self.app._log(f"⏱ Темп: пауза перед запросом к форуму {_dmin:g}–{_dmax:g} с "
+                      f"(быстрый путь {self.app.http.fast_delay_min:g}–{self.app.http.fast_delay_max:g} с)", "info")
 
         skip_docx = bool(self.v_skip_docx.get())
         # v1.45: запоминаем режим страниц между запусками
@@ -9386,7 +9460,10 @@ class SelectiveParserWindow(tk.Toplevel):
                 else:
                     # Новая тема или дозагрузка конкретной страницы — скачиваем с форума последовательно с паузой
                     if not is_first_thread:
-                        delay = random.uniform(PAGE_DELAY_MIN, PAGE_DELAY_MAX) * getattr(self.app.http, "stealth_mult", 1.0)
+                        delay = random.uniform(
+                            getattr(self.app.http, "page_delay_min", PAGE_DELAY_MIN),
+                            getattr(self.app.http, "page_delay_max", PAGE_DELAY_MAX),
+                        ) * getattr(self.app.http, "stealth_mult", 1.0)
                         self.app._log(f"    ⏳ [Темп] Пауза {delay:.1f}с перед запросом следующей темы с форума...", "debug")
                         t_sleep_start = time.monotonic()
                         while time.monotonic() - t_sleep_start < delay:

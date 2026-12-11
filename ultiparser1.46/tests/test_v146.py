@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.46"', SRC)
+        self.assertIn('PARSER_VERSION = "1.46.1"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -432,6 +432,52 @@ class TestV146OcrPreservation(unittest.TestCase):
                 {"type": "image", "src": "https://img/1.png", "ocr_text": "НОВЫЙ"}]}]}]}
         self.assertEqual(self.m.merge_ocr_into_posts(posts, payload), 0)
         self.assertEqual(posts[0]["blocks"][1]["blocks"][0]["ocr_text"], "СВОЙ")
+
+
+class TestV146RequestDelay(unittest.TestCase):
+    """v1.46.1: настраиваемая пауза перед запросом к форуму."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def test_defaults(self):
+        http = self.m.HttpClient()
+        self.assertEqual(http.page_delay_min, self.m.PAGE_DELAY_MIN)
+        self.assertEqual(http.page_delay_max, self.m.PAGE_DELAY_MAX)
+
+    def test_apply(self):
+        http = self.m.HttpClient()
+        a, b = http.apply_request_delays(1, 2)
+        self.assertEqual((a, b), (1.0, 2.0))
+        self.assertEqual(http.page_delay_min, 1.0)
+        self.assertEqual(http.page_delay_max, 2.0)
+        # быстрый путь ~40%
+        self.assertAlmostEqual(http.fast_delay_min, 0.4)
+        self.assertAlmostEqual(http.fast_delay_max, 0.8)
+
+    def test_swap_and_clamp(self):
+        http = self.m.HttpClient()
+        a, b = http.apply_request_delays(9, 2)
+        self.assertEqual((a, b), (2.0, 9.0))
+        a, b = http.apply_request_delays(-5, 999)
+        self.assertEqual(a, 0.0)
+        self.assertEqual(b, 180.0)
+
+    def test_bad_values_fallback(self):
+        http = self.m.HttpClient()
+        a, b = http.apply_request_delays("abc", None)
+        self.assertEqual((a, b), (self.m.PAGE_DELAY_MIN, self.m.PAGE_DELAY_MAX))
+
+    def test_ui_and_config(self):
+        self.assertIn('self.v_delay_min = tk.StringVar', SRC)
+        self.assertIn('"request_delay_min"', SRC)
+        self.assertIn("apply_request_delays(_dmin, _dmax)", SRC)
+        # браузерный и быстрый путь используют настраиваемые значения
+        self.assertIn("random.uniform(self.page_delay_min, self.page_delay_max)", SRC)
+        self.assertIn("random.uniform(self.fast_delay_min, self.fast_delay_max)", SRC)
+        # пауза между темами — тоже из настроек
+        self.assertIn('getattr(self.app.http, "page_delay_min"', SRC)
 
 
 class TestV145PaginationLoop(unittest.TestCase):
