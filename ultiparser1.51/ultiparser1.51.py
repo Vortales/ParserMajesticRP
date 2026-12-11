@@ -5890,6 +5890,33 @@ def ocr_random_profile(base: dict = None, rng=None) -> dict:
     return prof
 
 
+def ocr_profile_fingerprint(profile: dict) -> str:
+    """v1.51: отпечаток набора параметров — по нему отсекаем повторы.
+
+    В отпечаток не входят name/calibration: два профиля с одинаковыми
+    параметрами, но разными подписями — это один и тот же тест.
+    """
+    prof = profile or {}
+    return json.dumps([prof.get("engine"), prof.get("passes"),
+                       prof.get("preprocess"), prof.get("easyocr")],
+                      sort_keys=True, default=str)
+
+
+def _ocr_bump_number(container: dict, key: str) -> bool:
+    """v1.51: сдвигает число на 0.01, если округление не дало разницы."""
+    lo, hi = OCR_SEARCH_RANGES[key]
+    try:
+        cur = float(container.get(key))
+    except (TypeError, ValueError):
+        return False
+    for step in (0.01, -0.01):
+        new = round(_clamp(cur + step, lo, hi), 2)
+        if new != round(cur, 2):
+            container[key] = new
+            return True
+    return False
+
+
 def ocr_mutate_profile(profile: dict, rng=None, strength: float = 0.30) -> dict:
     """v1.48: локальная мутация профиля (1–3 параметра) вокруг лучшего."""
     rng = rng or random.Random()
@@ -5907,6 +5934,8 @@ def ocr_mutate_profile(profile: dict, rng=None, strength: float = 0.30) -> dict:
             lo, hi = OCR_SEARCH_RANGES[key]
             cur = float(pre.get(key) or (lo + hi) / 2)
             pre[key] = round(_clamp(cur * (1 + rng.uniform(-strength, strength)), lo, hi), 2)
+            if pre[key] == round(cur, 2):
+                _ocr_bump_number(pre, key)
         elif key == "border":
             step = rng.choice((-10, -5, 5, 10))
             pre[key] = int(_clamp(int(pre.get(key) or 0) + step, 0, OCR_SEARCH_BORDERS[-1]))
@@ -5916,6 +5945,8 @@ def ocr_mutate_profile(profile: dict, rng=None, strength: float = 0.30) -> dict:
             lo, hi = OCR_SEARCH_RANGES[key]
             cur = float(eo.get(key) or (lo + hi) / 2)
             eo[key] = round(_clamp(cur * (1 + rng.uniform(-strength, strength)), lo, hi), 2)
+            if eo[key] == round(cur, 2):
+                _ocr_bump_number(eo, key)
         elif key == "canvas_size":
             eo[key] = rng.choice(OCR_SEARCH_CANVAS)
         elif key == "paragraph":
@@ -5927,6 +5958,15 @@ def ocr_mutate_profile(profile: dict, rng=None, strength: float = 0.30) -> dict:
         elif key == "engine":
             prof[key] = "tesseract" if prof.get("engine") != "tesseract" else "easyocr"
     pre["invert_auto"] = not bool(pre.get("invert"))
+    if ocr_profile_fingerprint(prof) == ocr_profile_fingerprint(profile):
+        # Мутация зацепила только флаги/перечисления и ничего не изменила —
+        # такой вариант бессмысленно гонять по всем картинкам, двигаем число.
+        keys2 = ("contrast", "sharpness") + OCR_SEARCH_NUM_KEYS
+        for key in rng.sample(keys2, len(keys2)):
+            holder = pre if key in ("contrast", "sharpness") else eo
+            _ocr_bump_number(holder, key)
+            if ocr_profile_fingerprint(prof) != ocr_profile_fingerprint(profile):
+                break
     return prof
 
 
@@ -5948,6 +5988,8 @@ def ocr_describe_profile(profile: dict) -> str:
             f"mag{f(eo.get('mag_ratio', 1.5), 1.5):g} w{f(eo.get('width_ths', 0.5), 0.5):g} "
             f"al={eo.get('allowlist', 'with_space')} "
             f"par={int(bool(eo.get('paragraph')))} "
+            f"p={'+'.join(str(x) for x in (prof.get('passes') or ['proc']))} "
+            f"m3={int(bool(pre.get('median3', True)))} "
             f"{'inv ' if pre.get('invert') else ''}"
             f"eng={prof.get('engine', 'easyocr')}")
 
@@ -11160,19 +11202,30 @@ class OcrLabWindow(tk.Toplevel):
         pending_best = None
         max_inflight = max(threads, n_imgs) * 2
 
+        seen = set()
+
         def _make_profile():
             nonlocal seed_i
-            if seed_i < len(seeds):
-                prof = copy.deepcopy(seeds[seed_i])
-                seed_i += 1
-            elif best is not None and rng.random() < 0.55:
-                prof = ocr_mutate_profile(best["prof"], rng)
-            else:
-                prof = ocr_random_profile(base, rng)
-            # В поиске — не больше двух проходов: полный перебор проходов
-            # умножал бы стоимость каждого варианта на число картинок.
-            prof["passes"] = [x for x in (prof.get("passes") or ["proc"])
-                              if x in ("proc", "orig")][:2] or ["proc"]
+            prof = None
+            # v1.51: уже проверенный набор не гоняем повторно — это экономит
+            # полный проход по всем картинкам. Если 40 попыток дали только
+            # повторы (маловероятно), берём последний, чтобы не зависнуть.
+            for _try in range(40):
+                if seed_i < len(seeds):
+                    nxt = copy.deepcopy(seeds[seed_i])
+                    seed_i += 1
+                elif best is not None and rng.random() < 0.55:
+                    nxt = ocr_mutate_profile(best["prof"], rng)
+                else:
+                    nxt = ocr_random_profile(base, rng)
+                # В поиске — не больше двух проходов: полный перебор проходов
+                # умножал бы стоимость каждого варианта на число картинок.
+                nxt["passes"] = [x for x in (nxt.get("passes") or ["proc"])
+                                 if x in ("proc", "orig")][:2] or ["proc"]
+                prof = nxt
+                if ocr_profile_fingerprint(nxt) not in seen:
+                    break
+            seen.add(ocr_profile_fingerprint(prof))
             return prof
 
         def _finalize(cid, cand):
@@ -11236,6 +11289,7 @@ class OcrLabWindow(tk.Toplevel):
                  "idx_left": set(range(n_imgs)), "n_images": n_imgs,
                  "done": False, "iid": None, "is_baseline": True}
         cands[0] = cand0
+        seen.add(ocr_profile_fingerprint(base_prof))
         _enqueue(0, base_prof)
 
         try:

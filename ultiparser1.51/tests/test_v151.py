@@ -847,7 +847,29 @@ class TestV147OcrLab(unittest.TestCase):
         desc = self.m.ocr_describe_profile(self.m.load_ocr_profile())
         self.assertIn("eng=easyocr", desc)
         self.assertIn("al=with_space", desc)
+        self.assertIn("p=proc", desc)
+        self.assertIn("m3=", desc)
         self.assertLess(len(desc), 160)
+
+    def test_mutation_never_returns_same_profile(self):
+        """v1.51: мутация обязана менять набор — иначе это выброшенный прогон."""
+        import random as _r
+        rng = _r.Random(11)
+        cur = self.m.load_ocr_profile()
+        for _ in range(300):
+            nxt = self.m.ocr_mutate_profile(cur, rng)
+            self.assertNotEqual(self.m.ocr_profile_fingerprint(nxt),
+                                self.m.ocr_profile_fingerprint(cur))
+            cur = nxt
+
+    def test_fingerprint_ignores_name_and_calibration(self):
+        import copy as _c
+        base = self.m.load_ocr_profile()
+        other = _c.deepcopy(base)
+        other["name"] = "live: другое имя"
+        other["calibration"] = {"score": 0.5, "live": True}
+        self.assertEqual(self.m.ocr_profile_fingerprint(base),
+                         self.m.ocr_profile_fingerprint(other))
 
     def test_parallel_search_reaches_target(self):
         """Контроллер+воркеры: находят вариант 100 % и останавливаются сами."""
