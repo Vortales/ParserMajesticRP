@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.49"
+PARSER_VERSION = "1.50"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -10956,12 +10956,14 @@ class OcrLabWindow(tk.Toplevel):
                            quick=True, auto=False)
 
     def auto_calibrate(self):
-        """v1.48: параллельный поиск лучшего способа распознавания.
+        """v1.50: параллельный поиск лучшего способа распознавания.
 
-        Запускает пул потоков, которые тестируют случайные варианты и мутации
-        лучшего найденного профиля. Результаты появляются в таблице сразу,
-        лучший помечается ★. Поиск идёт, пока не нажата «⏹ Стоп», не достигнута
-        цель (по умолчанию 99 %) или не исчерпан лимит тестов (0 = без лимита).
+        Каждый набор параметров проверяется на ВСЕХ картинках с эталоном;
+        показатель варианта — среднее сходство по ним. Строка таблицы
+        обновляется по мере проверки («⏳ k/n»), после последней картинки
+        показывает финальное среднее; лидер помечается ★ и сразу применяется.
+        Поиск идёт, пока не нажата «⏹ Стоп», не достигнута цель (99 %) или
+        не исчерпан лимит вариантов (0 = без лимита).
         """
         if self._busy:
             messagebox.showinfo("OCR-лаборатория", "Распознавание уже идёт.", parent=self)
@@ -10985,9 +10987,9 @@ class OcrLabWindow(tk.Toplevel):
         target = min(1.0, max(0.01, _num(self.v_target, 99.0) / 100.0))
         limit = max(0, int(_num(self.v_limit, 0)))
 
-        # Поиск идёт по выборке (до 3 картинок) — так вариант проверяется
-        # быстро; победитель потом проверяется на остальных из выборки.
-        subset = (random.sample(items, 3) if len(items) > 3 else list(items))
+        # v1.50: каждый набор параметров проверяется на ВСЕХ картинках
+        # с эталоном, показатель варианта — среднее по ним.
+        subset = list(items)
         base = self._profile_from_fields()
 
         self._img_cache = {}
@@ -11052,6 +11054,8 @@ class OcrLabWindow(tk.Toplevel):
             if iid is None or not self.tree.exists(iid):
                 return
             name = f"#{cand.get('cid', 0) + 1} {cand['desc']}"
+            if cand.get("partial"):
+                name += f"  ⏳ {len(cand.get('scores') or {})}/{cand.get('n_images', 1)}"
             if best:
                 name += "  ★ ЛУЧШИЙ"
             vals = (name, f"{cand.get('last_mean', 0.0) * 100:.1f} %",
@@ -11062,12 +11066,13 @@ class OcrLabWindow(tk.Toplevel):
         except Exception:
             pass
 
-    def _search_row(self, cid, cand, best=False, mean=None):
-        """Строка результата: появляется сразу после теста варианта."""
+    def _search_row(self, cid, cand, best=False, mean=None, partial=False):
+        """Строка результата: среднее по всем картинкам с эталоном."""
         scores = cand.get("scores") or {}
         cand["cid"] = cid
+        cand["partial"] = partial
         if mean is None:
-            mean = max(scores.values()) if scores else cand.get("last_mean", 0.0)
+            mean = (sum(scores.values()) / len(scores)) if scores else cand.get("last_mean", 0.0)
         n = max(len(scores), 1)
         cand["last_mean"] = mean
         cand["last_cer"] = sum(cand["cer"].values()) / n if cand.get("cer") else 0.0
@@ -11124,31 +11129,40 @@ class OcrLabWindow(tk.Toplevel):
             pass
 
     def _search_controller(self, subset, base, target, limit, threads):
-        """Генератор вариантов и арбитр: ведёт поиск, помечает лучший, сохраняет итог."""
+        """v1.50: каждый набор параметров проверяется на ВСЕХ картинках.
+
+        Метрика варианта — среднее сходство по всем изображениям с эталоном.
+        Пока вариант не прошёл все картинки, строка показывает промежуточное
+        среднее «⏳ k/n»; когда прошёл — финальное среднее, и если оно лучше
+        текущего лидера, вариант помечается ★ и сразу применяется.
+        """
         rng = random.Random()
         stop = self._search_stop
-        search_idx = 0
-        total_imgs = len(subset)
+        n_imgs = len(subset)
         seeds = [p for _n, p in ocr_lab_variants(base)]
         seed_i = 0
         cands = {}
         inflight = 0
         next_cid = 0
-        attempts = 0
         checks = 0
+        attempts = 0
         best = None
-        best_search = -1.0
-        max_inflight = max(2, threads * 2)
+        max_inflight = max(threads, n_imgs) * 2
 
         def _make_profile():
             nonlocal seed_i
             if seed_i < len(seeds):
-                p = copy.deepcopy(seeds[seed_i])
+                prof = copy.deepcopy(seeds[seed_i])
                 seed_i += 1
-                return p
-            if best is not None and rng.random() < 0.55:
-                return ocr_mutate_profile(best["prof"], rng)
-            return ocr_random_profile(base, rng)
+            elif best is not None and rng.random() < 0.55:
+                prof = ocr_mutate_profile(best["prof"], rng)
+            else:
+                prof = ocr_random_profile(base, rng)
+            # В поиске — не больше двух проходов: полный перебор проходов
+            # умножал бы стоимость каждого варианта на число картинок.
+            prof["passes"] = [x for x in (prof.get("passes") or ["proc"])
+                              if x in ("proc", "orig")][:2] or ["proc"]
+            return prof
 
         def _finalize(cid, cand):
             nonlocal best, attempts
@@ -11159,7 +11173,6 @@ class OcrLabWindow(tk.Toplevel):
             if is_best:
                 best = {"mean": mean, "prof": cand["prof"],
                         "desc": cand["desc"], "cid": cid}
-                # v1.49: сразу применяем новый лучший вариант во всей программе
                 self.after(0, lambda prof=copy.deepcopy(cand["prof"]), mean=mean, cid=cid:
                            self._apply_live_best(prof, mean, cid))
             self.after(0, lambda cid=cid, cand=cand, is_best=is_best, mean=mean:
@@ -11168,18 +11181,20 @@ class OcrLabWindow(tk.Toplevel):
 
         try:
             while not stop.is_set():
-                # ── пополняем очередь кандидатами ──
+                # ── пополняем очередь: каждый вариант — на все картинки ──
                 while inflight < max_inflight and (limit <= 0 or next_cid < limit):
                     prof = _make_profile()
                     desc = ocr_describe_profile(prof)
                     prof["name"] = f"поиск #{next_cid + 1}: {desc}"
                     cand = {"prof": prof, "desc": desc, "scores": {}, "cer": {},
-                            "wer": {}, "dt": {}, "chars": 0, "idx_left": {search_idx},
-                            "verified": False, "done": False, "iid": None}
+                            "wer": {}, "dt": {}, "chars": 0,
+                            "idx_left": set(range(n_imgs)), "n_images": n_imgs,
+                            "done": False, "iid": None}
                     cands[next_cid] = cand
-                    self._search_q.put((next_cid, prof, search_idx,
-                                        self._img_cache[subset[search_idx]["path"]]))
-                    inflight += 1
+                    for i in range(n_imgs):
+                        self._search_q.put((next_cid, prof, i,
+                                            self._img_cache[subset[i]["path"]]))
+                        inflight += 1
                     next_cid += 1
 
                 if inflight == 0:
@@ -11207,33 +11222,18 @@ class OcrLabWindow(tk.Toplevel):
                 cand["chars"] = cand.get("chars", 0) + len(text or "")
                 cand["idx_left"].discard(idx)
 
-                # Сразу показываем результат теста на поисковой картинке
-                if not cand["verified"] and idx == search_idx:
-                    self.after(0, lambda cid=cid, cand=cand:
-                               self._search_row(cid, cand))
-                    # Проверяем на остальных картинках выборки, если результат
-                    # перспективный (или изредка — для исследования).
-                    threshold = best_search if best_search >= 0 else 0.0
-                    if score >= threshold - 0.05 or rng.random() < 0.10:
-                        best_search = max(best_search, score)
-                        rest = [i for i in range(total_imgs) if i != search_idx]
-                        cand["verified"] = True
-                        cand["idx_left"].update(rest)
-                        for i in rest:
-                            self._search_q.put((cid, cand["prof"], i,
-                                                self._img_cache[subset[i]["path"]]))
-                            inflight += 1
-                    elif total_imgs == 1:
-                        cand["verified"] = True
-
-                if cand["verified"] and not cand["idx_left"] and not cand["done"]:
-                    _is_best, mean = _finalize(cid, cand)
-                    self.after(0, lambda: self._search_progress(checks, next_cid, best))
-                    if mean >= target:
-                        stop.set()
-                        break
-                else:
-                    self.after(0, lambda: self._search_progress(checks, next_cid, best))
+                if not cand["done"]:
+                    if cand["idx_left"]:
+                        # промежуточное среднее по уже проверенным картинкам
+                        self.after(0, lambda cid=cid, cand=cand:
+                                   self._search_row(cid, cand, partial=True))
+                    else:
+                        _is_best, mean = _finalize(cid, cand)
+                        self.after(0, lambda: self._search_progress(checks, next_cid, best))
+                        if mean >= target:
+                            stop.set()
+                            break
+                self.after(0, lambda: self._search_progress(checks, next_cid, best))
         except Exception as e:
             try:
                 self.after(0, lambda err=str(e): self._error(err))
@@ -11241,12 +11241,31 @@ class OcrLabWindow(tk.Toplevel):
                 pass
         finally:
             try:
-                self.after(0, lambda: self._search_finished(best, attempts, total_imgs))
+                self.after(0, lambda: self._search_finished(best, attempts, n_imgs))
             except Exception:
                 pass
 
+    def _sort_search_rows(self):
+        """v1.50: по завершении — лучшие средние сверху, незавершённые внизу."""
+        try:
+            rows = []
+            for iid in self.tree.get_children():
+                vals = self.tree.item(iid, "values")
+                name = str(vals[0]) if vals else ""
+                try:
+                    score = float(str(vals[1]).replace("%", "").strip())
+                except Exception:
+                    score = -1.0
+                rows.append((-1.0 if "⏳" in name else score, iid))
+            rows.sort(key=lambda t: t[0], reverse=True)
+            for idx, (_score, iid) in enumerate(rows):
+                self.tree.move(iid, "", idx)
+        except Exception:
+            pass
+
     def _search_finished(self, best, attempts, images):
         self._busy = False
+        self._sort_search_rows()
         if best is None:
             self._status(f"Поиск завершён: {attempts} тестов, лучший вариант не найден")
             return

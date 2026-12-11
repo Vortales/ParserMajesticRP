@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.49"', SRC)
+        self.assertIn('PARSER_VERSION = "1.50"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -875,7 +875,7 @@ class TestV147OcrLab(unittest.TestCase):
             def after(self, _delay, fn):
                 fn()
 
-            def _search_row(self, cid, cand, best=False, mean=None):
+            def _search_row(self, cid, cand, best=False, mean=None, partial=False):
                 self.rows.append((cid, best, mean))
 
             def _search_progress(self, *a, **k):
@@ -946,7 +946,7 @@ class TestV147OcrLab(unittest.TestCase):
             def after(self, _delay, fn):
                 fn()
 
-            def _search_row(self, cid, cand, best=False, mean=None):
+            def _search_row(self, cid, cand, best=False, mean=None, partial=False):
                 self.rows.append((cid, best, mean))
 
             def _search_progress(self, *a, **k):
@@ -1022,9 +1022,75 @@ class TestV147OcrLab(unittest.TestCase):
         saved2 = self.m.load_ocr_profile(force=True)
         self.assertAlmostEqual(saved2["easyocr"]["link_threshold"], 0.71)
 
+    def test_search_scores_mean_over_all_images(self):
+        """v1.50: показатель варианта — среднее по ВСЕМ картинкам, не по одной."""
+        import queue as _q
+        import threading as _th
+        import time as _time
+        import types as _types
+
+        ref = "ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА"
+        subset = [{"path": f"/tmp/m{i}.png", "ref": ref} for i in range(4)]
+
+        class FakeLab:
+            def __init__(self):
+                self._search_stop = _th.Event()
+                self._search_q = _q.Queue()
+                self._search_res = _q.Queue()
+                self._img_cache = {it["path"]: f"img{i}".encode()
+                                   for i, it in enumerate(subset)}
+                self._search_t0 = _time.time()
+                self.rows = []
+                self.finished = []
+                self.v_target = _types.SimpleNamespace(get=lambda: "99")
+
+            def after(self, _delay, fn):
+                fn()
+
+            def _search_row(self, cid, cand, best=False, mean=None, partial=False):
+                self.rows.append((cid, best, mean, partial))
+
+            def _search_progress(self, *a, **k):
+                pass
+
+            def _search_finished(self, best, attempts, images):
+                self.finished.append((best, attempts, images))
+
+            def _apply_live_best(self, prof, mean, cid=None):
+                pass
+
+            def _error(self, msg):
+                raise AssertionError(msg)
+
+        fake = FakeLab()
+        old_ocr = self.m._ocr_image_bytes
+
+        def fake_ocr(data, diag=None, profile=None):
+            # только первая картинка распознана идеально, остальные — нет
+            return ref if data == b"img0" else "СОВСЕМ ДРУГОЙ ТЕКСТ"
+
+        self.m._ocr_image_bytes = fake_ocr
+        try:
+            w = _th.Thread(target=self.m.OcrLabWindow._search_worker, args=(fake,), daemon=True)
+            w.start()
+            self.m.OcrLabWindow._search_controller(
+                fake, subset, self.m.load_ocr_profile(), 0.99, 3, 2)
+            fake._search_stop.set()
+            fake._search_q.put(None)
+            w.join(timeout=2.0)
+        finally:
+            self.m._ocr_image_bytes = old_ocr
+
+        best, attempts, images = fake.finished[0]
+        self.assertEqual(images, 4)
+        # среднее по 4 картинкам: одна идеальная, три плохих
+        self.assertGreater(best["mean"], 0.25)
+        self.assertLess(best["mean"], 0.60)     # не 1.0, как было бы по лучшей картинке
+        self.assertTrue(any(r[3] for r in fake.rows))    # были промежуточные «⏳»
+
     # ── исходники/UI ──
     def test_source_ui(self):
-        self.assertIn('PARSER_VERSION = "1.49"', SRC)
+        self.assertIn('PARSER_VERSION = "1.50"', SRC)
         self.assertIn("class OcrLabWindow", SRC)
         self.assertIn("🔬 OCR-лаборатория", SRC)
         self.assertIn("def _show_ocr_lab", SRC)
