@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.46.1"', SRC)
+        self.assertIn('PARSER_VERSION = "1.47"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -547,6 +547,237 @@ class TestV145PaginationLoop(unittest.TestCase):
         self.assertEqual(len(calls), 6, calls)
         self.assertEqual(len(set(calls)), 6, calls)
         self.assertFalse(any("page-7" in c for c in calls), calls)
+
+
+
+
+class TestV147OcrLab(unittest.TestCase):
+    """v1.47: профиль OCR, метрика сходства и лаборатория калибровки."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def setUp(self):
+        import shutil
+        import tempfile
+
+        self._shutil = shutil
+        self.tmp = tempfile.mkdtemp(prefix="ocrlab_")
+        self._old_root = self.m.SERVERS_ROOT
+        self.m.SERVERS_ROOT = Path(self.tmp)
+        self.m._OCR_PROFILE_CACHE["mtime"] = None
+        self.m._OCR_PROFILE_CACHE["profile"] = None
+
+    def tearDown(self):
+        self.m.SERVERS_ROOT = self._old_root
+        self.m._OCR_PROFILE_CACHE["mtime"] = None
+        self.m._OCR_PROFILE_CACHE["profile"] = None
+        self._shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ── профиль ──
+    def test_defaults(self):
+        prof = self.m.load_ocr_profile()
+        self.assertEqual(prof["engine"], "easyocr")
+        self.assertIn("proc", prof["passes"])
+        self.assertEqual(prof["easyocr"]["allowlist"], "with_space")
+        # профиля на диске ещё нет — файл не создаётся при чтении
+        self.assertFalse((Path(self.tmp) / self.m.OCR_PROFILE_FILE).exists())
+
+    def test_save_and_load_roundtrip(self):
+        prof = self.m.load_ocr_profile()
+        prof["name"] = "test-profile"
+        prof["easyocr"]["link_threshold"] = 0.77
+        prof["preprocess"]["upscale"] = 2.5
+        path = self.m.save_ocr_profile(prof)
+        self.assertTrue(path.is_file())
+
+        loaded = self.m.load_ocr_profile(force=True)
+        self.assertEqual(loaded["name"], "test-profile")
+        self.assertAlmostEqual(loaded["easyocr"]["link_threshold"], 0.77)
+        self.assertAlmostEqual(loaded["preprocess"]["upscale"], 2.5)
+        # отсутствующие ключи дополняются дефолтами
+        self.assertIn("min_conf", loaded["easyocr"])
+
+    def test_allowlist_modes(self):
+        # v1.47: пробел обязателен, иначе текст склеивается
+        self.assertIn(" ", self.m.OCR_ALLOWLIST_WITH_SPACE)
+        self.assertNotIn(" ", self.m.OCR_ALLOWLIST_NO_SPACE)
+        self.assertEqual(self.m.ocr_allowlist({"easyocr": {"allowlist": "with_space"}}),
+                         self.m.OCR_ALLOWLIST_WITH_SPACE)
+        self.assertEqual(self.m.ocr_allowlist({"easyocr": {"allowlist": "no_space"}}),
+                         self.m.OCR_ALLOWLIST_NO_SPACE)
+        self.assertIsNone(self.m.ocr_allowlist({"easyocr": {"allowlist": "none"}}))
+        params = self.m.ocr_readtext_params(self.m.load_ocr_profile())
+        self.assertNotIn("min_conf", params)
+        self.assertIn(" ", params["allowlist"])
+
+    # ── метрика ──
+    def test_normalize(self):
+        self.assertEqual(self.m.normalize_ocr_text("  Ёлка,  ДОМ!\n"), "елка дом")
+
+    def test_similarity_exact_and_glued(self):
+        ref = "ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА"
+        self.assertGreater(self.m.ocr_similarity(ref, ref), 0.99)
+        glued = "ОФИСАГЕНЕРАЛЬНОГОПРОКУРОРА"
+        self.assertLess(self.m.ocr_similarity(ref, glued), 0.7)
+        self.assertGreater(self.m.ocr_similarity(ref, ""), 0.0 - 1)  # не падает
+        self.assertEqual(self.m.ocr_similarity(ref, ""), 0.0)
+
+    def test_variants_include_space_fix(self):
+        variants = self.m.ocr_lab_variants(self.m.load_ocr_profile())
+        names = [n for n, _ in variants]
+        self.assertGreaterEqual(len(variants), 8)
+        self.assertTrue(any("allowlist" in n for n in names))
+        self.assertTrue(any("Tesseract" in n for n in names))
+        for _name, prof in variants:
+            self.assertIn("preprocess", prof)
+            self.assertIn("easyocr", prof)
+
+    # ── предобработка по параметрам ──
+    def test_preprocess_opts(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow не установлен")
+        img = Image.new("RGB", (300, 300), "white")
+        out, applied = self.m._ocr_preprocess_image(
+            img, {"upscale": 1.0, "contrast": 1.0, "sharpness": 1.0,
+                  "median3": False, "border": 0, "exif": False})
+        self.assertEqual(out.size, (300, 300))
+        out2, _ = self.m._ocr_preprocess_image(
+            img, {"upscale": 2.0, "contrast": 1.0, "sharpness": 1.0,
+                  "median3": False, "border": 10, "exif": False})
+        self.assertEqual(out2.size, (620, 620))
+
+    def test_preprocess_invert(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow не установлен")
+        img = Image.new("RGB", (60, 60), "white")
+        out, applied = self.m._ocr_preprocess_image(
+            img, {"invert": True, "invert_auto": False, "upscale": 1.0,
+                  "contrast": 1.0, "sharpness": 1.0, "median3": False,
+                  "border": 0, "exif": False})
+        self.assertIn("invert", applied)
+        self.assertLess(out.convert("L").getpixel((0, 0)), 10)
+
+    def test_image_bytes_empty(self):
+        diag = {}
+        self.assertEqual(self.m._ocr_image_bytes(b"", diag=diag), "")
+        self.assertEqual(diag["error"], "no_data")
+
+    def test_image_bytes_broken(self):
+        diag = {}
+        self.assertEqual(self.m._ocr_image_bytes(b"not-an-image", diag=diag), "")
+        self.assertTrue(str(diag.get("error", "")).startswith("pil_open_failed"))
+
+    def test_readtext_uses_profile_and_keeps_spaces(self):
+        """Параметры профиля доходят до readtext, пробел не вырезается allowlist."""
+        try:
+            import numpy as np
+        except Exception:
+            self.skipTest("numpy не установлен")
+
+        class FakeReader:
+            def __init__(self):
+                self.kwargs = None
+
+            def readtext(self, img, **kw):
+                self.kwargs = kw
+                return [([[0, 0], [120, 0], [120, 20], [0, 20]],
+                         "ОФИС ГЕНЕРАЛЬНОГО", 0.90),
+                        ([[0, 30], [120, 30], [120, 50], [0, 50]],
+                         "ПРОКУРОРА", 0.80)]
+
+        prof = self.m.load_ocr_profile()
+        prof["easyocr"]["link_threshold"] = 0.66
+        reader = FakeReader()
+        text, conf, n = self.m._ocr_readtext(
+            reader, np.zeros((60, 140, 3), dtype=np.uint8),
+            params=self.m.ocr_readtext_params(prof))
+        self.assertIn(" ", reader.kwargs["allowlist"])
+        self.assertAlmostEqual(reader.kwargs["link_threshold"], 0.66)
+        self.assertEqual(n, 2)
+        self.assertEqual(text.replace("\n", " "), "ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА")
+        self.assertGreater(conf, 0.8)
+
+    def test_image_bytes_applies_profile_passes(self):
+        """Профиль управляет проходами и параметрами readtext в основном OCR."""
+        try:
+            import io
+            import numpy  # noqa: F401
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow/numpy не установлены")
+
+        buf = io.BytesIO()
+        Image.new("RGB", (200, 100), "white").save(buf, format="PNG")
+        captured = []
+
+        class FakeReader:
+            def readtext(self, img, **kw):
+                captured.append(kw)
+                return [([[0, 0], [60, 0], [60, 12], [0, 12]], "ТЕСТ ТЕКСТ", 0.90)]
+
+        old_getter = self.m._get_ocr_reader
+        self.m._get_ocr_reader = lambda: FakeReader()
+        try:
+            prof = self.m.load_ocr_profile()
+            prof["passes"] = ["proc", "orig"]
+            diag = {}
+            text = self.m._ocr_image_bytes(buf.getvalue(), diag=diag, profile=prof)
+        finally:
+            self.m._get_ocr_reader = old_getter
+
+        self.assertEqual(text.strip(), "ТЕСТ ТЕКСТ")
+        self.assertEqual(len(captured), 2)          # ровно проходы из профиля
+        self.assertIn(" ", captured[0]["allowlist"])
+        self.assertIn("proc", diag.get("passes", ""))
+        self.assertIn("orig", diag.get("passes", ""))
+        self.assertEqual(diag.get("engine"), "EasyOCR")
+
+    def test_aggregate_scores(self):
+        results = [
+            ("a.jpg", "вар A", "текст", 0.90, 2.0, 100, {}, 0.10, 0.20),
+            ("b.jpg", "вар A", "текст", 0.70, 4.0, 90, {}, 0.20, 0.30),
+            ("c.jpg", "вар A", "текст", None, 1.0, 0, {}, None, None),  # без эталона
+            ("a.jpg", "вар B", "текст", 0.50, 1.0, 50, {}, 0.40, 0.60),
+            ("b.jpg", "вар B", "текст", 0.60, 1.0, 50, {}, 0.30, 0.50),
+            ("c.jpg", "вар B", "текст", 0.40, 1.0, 50, {}, 0.50, 0.70),
+        ]
+        ranked = self.m.ocr_aggregate_scores(results)
+        self.assertEqual([r["name"] for r in ranked], ["вар A", "вар B"])
+        self.assertAlmostEqual(ranked[0]["score"], 0.80)
+        self.assertEqual(ranked[0]["n"], 2)               # только 2 с эталоном
+        self.assertAlmostEqual(ranked[0]["cer"], 0.15)
+        self.assertAlmostEqual(ranked[0]["wer"], 0.25)
+        self.assertAlmostEqual(ranked[1]["score"], 0.50)
+        self.assertEqual(ranked[1]["n"], 3)
+        self.assertEqual(self.m.ocr_aggregate_scores([]), [])
+
+    def test_error_rates(self):
+        ref = "ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА"
+        self.assertEqual(self.m.ocr_error_rates(ref, ref), (0.0, 0.0))
+        cer, wer = self.m.ocr_error_rates(ref, "ОФИСАГЕНЕРАЛЬНОГОПРОКУРОРА")
+        self.assertGreater(cer, 0.05)
+        self.assertGreaterEqual(wer, 2 / 3)   # два слова из трёх не совпали
+        # пустой эталон/результат не роняют расчёт
+        self.assertEqual(self.m.ocr_error_rates("", ""), (0.0, 0.0))
+        self.assertEqual(self.m.ocr_error_rates("", "текст"), (1.0, 1.0))
+
+    # ── исходники/UI ──
+    def test_source_ui(self):
+        self.assertIn('PARSER_VERSION = "1.47"', SRC)
+        self.assertIn("class OcrLabWindow", SRC)
+        self.assertIn("🔬 OCR-лаборатория", SRC)
+        self.assertIn("def _show_ocr_lab", SRC)
+        self.assertIn("Авто-калибровка", SRC)
+        self.assertIn("ocr_similarity", SRC)
+        # пауза — общая для Этапов 2 и 3
+        self.assertIn("Пауза перед запросом (Этап 2/3)", SRC)
+        self.assertIn("self._apply_delay_settings(save=True, log=False)", SRC)
 
 
 if __name__ == "__main__":

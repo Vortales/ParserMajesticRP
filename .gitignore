@@ -1,2 +1,7 @@
 # Рабочие логи парсера (генерируются при запуске)
 ultiparser1.46/logs/
+
+# Профиль OCR и эталоны калибровки (генерируются OCR-лабораторией)
+ultiparser1.46/ocr_profile.json
+ultiparser1.46/ocr_lab_refs.json
+__pycache__/

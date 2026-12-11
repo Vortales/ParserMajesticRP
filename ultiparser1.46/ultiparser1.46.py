@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.46.1"
+PARSER_VERSION = "1.47"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -5647,103 +5647,362 @@ def _ocr_log_event(images_dir, event: dict):
     except Exception as e:
         get_logger().debug(f"Failed to log OCR event: {e}")
 
-def _ocr_preprocess_image(img):
-    """v1.43: Предобработка изображения для улучшения качества OCR.
+# ─────────────────────────────────────────────────────────────────────────
+# v1.47: профиль OCR — параметры распознавания, которые можно подобрать
+# в «OCR-лаборатории» и сохранить для основного парсера.
+# ─────────────────────────────────────────────────────────────────────────
+OCR_PROFILE_FILE = "ocr_profile.json"
+OCR_LAB_REFS_FILE = "ocr_lab_refs.json"   # эталонные тексты для калибровки
 
-    Выполняет (по необходимости):
-    - EXIF-поворот и коррекцию ориентации
-    - Инверсию тёмного фона (белый текст на чёрном -> чёрный на белом)
-    - Апскейл мелких изображений (x1.5 / x2.0) для детектора CRAFT
-    - Усиление контраста и резкости
-    - Добавление белой рамки (padding) для краевых символов
-    - Медианную фильтрацию для JPEG-артефактов
+# Разрешённые символы. v1.47: ПРОБЕЛ ВКЛЮЧЁН — без него EasyOCR не может
+# ставить пробелы внутри строки, и текст склеивался («ОФИСАГЕНЕРАЛЬН»).
+OCR_ALLOWLIST_NO_SPACE = (
+    "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    ".,;:!?()[]{}<>\"'«»—–-+%#@&*=/\\|№"
+)
+OCR_ALLOWLIST_WITH_SPACE = OCR_ALLOWLIST_NO_SPACE + " "
+
+OCR_DEFAULT_PREPROCESS = {
+    "exif": True,
+    "invert_auto": True,
+    "invert": False,
+    "upscale": 0,          # 0 = авто
+    "contrast": 1.25,
+    "sharpness": 1.6,
+    "median3": True,
+    "border": 20,
+}
+
+OCR_DEFAULT_EASYOCR = {
+    "detail": 1,
+    "paragraph": False,
+    "text_threshold": 0.6,
+    "low_text": 0.3,
+    "link_threshold": 0.3,
+    "canvas_size": 2560,
+    "mag_ratio": 1.5,
+    "slope_ths": 0.1,
+    "height_ths": 0.5,
+    "width_ths": 0.5,
+    "decoder": "beamsearch",
+    "beamWidth": 5,
+    "batch_size": 1,
+    "workers": 0,
+    "allowlist": "with_space",   # "with_space" | "no_space" | "none"
+    "min_conf": 0.25,
+}
+
+OCR_DEFAULT_PROFILE = {
+    "version": 1,
+    "name": "default",
+    "engine": "easyocr",              # "easyocr" | "tesseract"
+    "passes": ["proc", "orig", "rot180"],
+    "preprocess": dict(OCR_DEFAULT_PREPROCESS),
+    "easyocr": dict(OCR_DEFAULT_EASYOCR),
+    "tesseract": {"lang": "rus+eng", "threshold": 150},
+}
+
+_OCR_PROFILE_CACHE = {"mtime": None, "profile": None}
+
+
+def _deep_update(dst: dict, src: dict) -> dict:
+    for k, v in (src or {}).items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_update(dst[k], v)
+        else:
+            dst[k] = v
+    return dst
+
+
+def ocr_profile_path() -> Path:
+    return Path(SERVERS_ROOT) / OCR_PROFILE_FILE
+
+
+def load_ocr_profile(force: bool = False) -> dict:
+    """Читает ocr_profile.json (с кэшем по mtime и мержем с дефолтами)."""
+    path = ocr_profile_path()
+    try:
+        mtime = path.stat().st_mtime if path.is_file() else None
+    except Exception:
+        mtime = None
+    if not force and _OCR_PROFILE_CACHE["profile"] is not None and _OCR_PROFILE_CACHE["mtime"] == mtime:
+        return copy.deepcopy(_OCR_PROFILE_CACHE["profile"])
+
+    prof = copy.deepcopy(OCR_DEFAULT_PROFILE)
+    if mtime is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                _deep_update(prof, data)
+        except Exception as e:
+            get_logger().warning(f"ocr_profile.json: {e}")
+    _OCR_PROFILE_CACHE["mtime"] = mtime
+    _OCR_PROFILE_CACHE["profile"] = prof
+    return copy.deepcopy(prof)
+
+
+def save_ocr_profile(profile: dict) -> Path:
+    prof = copy.deepcopy(OCR_DEFAULT_PROFILE)
+    _deep_update(prof, profile or {})
+    path = ocr_profile_path()
+    try:
+        path.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
+        _OCR_PROFILE_CACHE["mtime"] = path.stat().st_mtime
+        _OCR_PROFILE_CACHE["profile"] = prof
+    except Exception as e:
+        get_logger().error(f"Не удалось сохранить профиль OCR: {e}")
+    return path
+
+
+def ocr_allowlist(profile: dict) -> str:
+    mode = str(((profile or {}).get("easyocr") or {}).get("allowlist", "with_space"))
+    if mode == "none":
+        return None
+    if mode == "no_space":
+        return OCR_ALLOWLIST_NO_SPACE
+    return OCR_ALLOWLIST_WITH_SPACE
+
+
+def ocr_readtext_params(profile: dict) -> dict:
+    """Параметры reader.readtext() из профиля (без служебных ключей)."""
+    params = dict((profile or {}).get("easyocr") or {})
+    params.pop("min_conf", None)
+    allow = ocr_allowlist(profile)
+    if allow is None:
+        params.pop("allowlist", None)
+    else:
+        params["allowlist"] = allow
+    return params
+
+
+# ── оценка качества распознавания для калибровки ──────────────────────────
+def normalize_ocr_text(text: str) -> str:
+    """Нормализация для сравнения с эталоном: регистр, ё→е, пунктуация, пробелы."""
+    s = (text or "").lower().replace("ё", "е")
+    s = re.sub(r"[^\w\s]+", " ", s, flags=re.UNICODE)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip()
+
+
+def ocr_similarity(reference: str, recognized: str) -> float:
+    """Насколько распознанный текст похож на эталон (0..1).
+
+    50 % — посимвольное сходство, 50 % — совпадение слов (F1).
+    Слова важны: именно они наказывают склейку «словослово» без пробелов.
+    """
+    a = normalize_ocr_text(reference)
+    b = normalize_ocr_text(recognized)
+    if not a or not b:
+        return 0.0
+    char_ratio = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    wa, wb = a.split(), b.split()
+    if wa and wb:
+        from collections import Counter
+        common = Counter(wa) & Counter(wb)
+        overlap = sum(common.values())
+        prec = overlap / len(wb)
+        rec = overlap / len(wa)
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+    else:
+        f1 = 0.0
+    return round(0.5 * char_ratio + 0.5 * f1, 4)
+
+
+def _ocr_edit_ops(a, b) -> int:
+    """Число правок (замена = 1) по опкодам SequenceMatcher — основа CER/WER."""
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    edits = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace":
+            edits += max(i2 - i1, j2 - j1)
+        elif tag == "delete":
+            edits += i2 - i1
+        else:  # insert
+            edits += j2 - j1
+    return edits
+
+
+def ocr_error_rates(reference: str, recognized: str) -> tuple:
+    """v1.47: CER (по символам) и WER (по словам) — 0.0 = идеально.
+
+    Считаются по нормализованному тексту (регистр, ё→е, пунктуация),
+    пробелы сохраняются: пропавшие пробелы увеличивают CER.
+    """
+    a = normalize_ocr_text(reference)
+    b = normalize_ocr_text(recognized)
+    if not a:
+        return (0.0, 0.0) if not b else (1.0, 1.0)
+    cer = min(_ocr_edit_ops(a, b) / max(len(a), 1), 1.0)
+    wa, wb = a.split(), b.split()
+    wer = min(_ocr_edit_ops(wa, wb) / max(len(wa), 1), 1.0) if wa else 0.0
+    return round(cer, 4), round(wer, 4)
+
+
+OCR_LAB_VARIANTS_SPEC = [
+    ("1. Текущий профиль", {}),
+    ("2. allowlist без пробела (как было)", {"easyocr": {"allowlist": "no_space"}}),
+    ("3. Без allowlist", {"easyocr": {"allowlist": "none"}}),
+    ("4. Слова отдельно (link_threshold 0.7)", {"easyocr": {"link_threshold": 0.7, "width_ths": 0.3}}),
+    ("5. paragraph=True", {"easyocr": {"paragraph": True}}),
+    ("6. mag_ratio 2.0", {"easyocr": {"mag_ratio": 2.0, "canvas_size": 3200}}),
+    ("7. Без предобработки", {"preprocess": {"upscale": 1.0, "contrast": 1.0, "sharpness": 1.0,
+                                             "median3": False, "border": 0}}),
+    ("8. Агрессивная предобработка", {"preprocess": {"upscale": 2.5, "contrast": 1.6,
+                                                     "sharpness": 2.2, "border": 30}}),
+    ("9. Инверсия", {"preprocess": {"invert": True, "invert_auto": False}}),
+    ("10. Только оригинал (без preproc)", {"passes": ["orig"]}),
+    ("11. Tesseract", {"engine": "tesseract"}),
+]
+
+
+def ocr_aggregate_scores(results: list) -> list:
+    """v1.47: средняя точность и CER/WER по вариантам калибровки.
+
+    results: [(path, variant, text, score|None, seconds, chars, diag, cer, wer), ...]
+    Возвращает список словарей, отсортированный по средней точности:
+        {"name", "score", "n", "time", "chars", "cer", "wer"}
+    """
+    agg = {}
+    for row in results or []:
+        if len(row) < 7:
+            continue
+        name, score = row[1], row[3]
+        if score is None:
+            continue
+        a = agg.setdefault(name, {"sum": 0.0, "n": 0, "time": 0.0, "chars": 0,
+                                  "cer": 0.0, "wer": 0.0})
+        a["sum"] += float(score)
+        a["n"] += 1
+        a["time"] += float(row[4] or 0.0)
+        a["chars"] += int(row[5] or 0)
+        if len(row) >= 9 and row[7] is not None:
+            a["cer"] += float(row[7])
+            a["wer"] += float(row[8] or 0.0)
+    out = []
+    for name, a in agg.items():
+        n = max(a["n"], 1)
+        out.append({"name": name, "score": a["sum"] / n, "n": a["n"],
+                    "time": a["time"] / n, "chars": a["chars"],
+                    "cer": a["cer"] / n, "wer": a["wer"] / n})
+    out.sort(key=lambda d: (d["score"], d["n"], d["chars"]), reverse=True)
+    return out
+
+
+def ocr_lab_variants(base_profile: dict = None) -> list:
+    """Список вариантов (name, profile) для авто-калибровки."""
+    base = copy.deepcopy(base_profile or load_ocr_profile())
+    out = []
+    for name, override in OCR_LAB_VARIANTS_SPEC:
+        prof = copy.deepcopy(base)
+        _deep_update(prof, override)
+        prof["name"] = name
+        out.append((name, prof))
+    return out
+
+
+def _ocr_preprocess_image(img, opts=None):
+    """v1.47: Предобработка изображения; параметры берутся из профиля OCR.
+
+    opts (все ключи опциональны):
+      exif        — авто-поворот по EXIF (bool)
+      invert_auto — инвертировать, если фон тёмный (bool)
+      invert      — принудительная инверсия (bool)
+      upscale     — 0 = авто (x1.5/x2.0 для мелких), иначе множитель
+      contrast    — множитель контраста (1.0 = без изменений)
+      sharpness   — множитель резкости
+      median3     — медианный фильтр 3x3
+      border      — белая рамка, px
     Возвращает (PIL.Image, список применённых преобразований).
     """
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    o = dict(OCR_DEFAULT_PREPROCESS)
+    if isinstance(opts, dict):
+        o.update({k: v for k, v in opts.items() if v is not None})
+
     applied = []
     try:
-        # EXIF orientation
-        try:
-            img = ImageOps.exif_transpose(img)
-            applied.append("exif")
-        except Exception:
-            pass
+        if o.get("exif", True):
+            try:
+                img = ImageOps.exif_transpose(img)
+                applied.append("exif")
+            except Exception:
+                pass
 
-        # Инверсия: если фон тёмный (средняя яркость < 100) — инвертируем
+        # Инверсия: принудительно или по средней яркости
         try:
             import numpy as _np
-            gray = img.convert("L")
-            mean = float(_np.asarray(gray).mean())
-            if mean < 100:
+            do_inv = bool(o.get("invert"))
+            if not do_inv and o.get("invert_auto", True):
+                gray = img.convert("L")
+                do_inv = float(_np.asarray(gray).mean()) < 100
+            if do_inv:
                 img = ImageOps.invert(img.convert("RGB"))
                 applied.append("invert")
         except Exception:
             pass
 
-        # Апскейл: если меньшая сторона < 900px — увеличиваем
+        # Апскейл
         w, h = img.size
-        min_side = min(w, h)
-        if min_side < 600:
-            scale = 2.0
-        elif min_side < 900:
-            scale = 1.5
+        up = o.get("upscale", 0) or 0
+        if isinstance(up, (int, float)) and up > 0:
+            scale = float(up)
         else:
-            scale = 1.0
+            min_side = min(w, h)
+            if min_side < 600:
+                scale = 2.0
+            elif min_side < 900:
+                scale = 1.5
+            else:
+                scale = 1.0
         if scale > 1.0:
             nw, nh = int(w * scale), int(h * scale)
-            # Защита от гигантских изображений (> 4000px по длинной стороне)
-            if max(nw, nh) <= 4000:
+            if max(nw, nh) <= 6000:
                 img = img.resize((nw, nh), Image.LANCZOS)
-                applied.append(f"upscale_x{scale}")
+                applied.append(f"upscale_x{scale:g}")
 
-        # Контраст + резкость
-        try:
-            img = ImageEnhance.Contrast(img).enhance(1.25)
-            img = ImageEnhance.Sharpness(img).enhance(1.6)
-            applied.append("contrast_sharp")
-        except Exception:
-            pass
+        contrast = float(o.get("contrast", 1.0) or 1.0)
+        sharpness = float(o.get("sharpness", 1.0) or 1.0)
+        if abs(contrast - 1.0) > 0.01 or abs(sharpness - 1.0) > 0.01:
+            try:
+                img = ImageEnhance.Contrast(img).enhance(contrast)
+                img = ImageEnhance.Sharpness(img).enhance(sharpness)
+                applied.append("contrast_sharp")
+            except Exception:
+                pass
 
-        # Медианная фильтрация для JPEG-шумов (лёгкий радиус)
-        try:
-            img = img.filter(ImageFilter.MedianFilter(size=3))
-            applied.append("median3")
-        except Exception:
-            pass
+        if o.get("median3", False):
+            try:
+                img = img.filter(ImageFilter.MedianFilter(size=3))
+                applied.append("median3")
+            except Exception:
+                pass
 
-        # Белая рамка 20px — помогает детектору на краях
-        try:
-            img = ImageOps.expand(img, border=20, fill="white")
-            applied.append("border20")
-        except Exception:
-            pass
+        border = int(o.get("border", 0) or 0)
+        if border > 0:
+            try:
+                img = ImageOps.expand(img, border=border, fill="white")
+                applied.append(f"border{border}")
+            except Exception:
+                pass
     except Exception:
         pass
     return img, applied
 
 
-def _ocr_readtext(reader, np_img, **overrides):
-    """v1.43: Оптимизированные параметры readtext с фильтром по уверенности.
+def _ocr_readtext(reader, np_img, params=None, min_conf=0.25, **overrides):
+    """v1.47: параметры readtext берутся из профиля OCR (params), overrides — поверх.
 
     Возвращает (text, avg_confidence, n_blocks).
     """
-    params = dict(
-        detail=1,
-        paragraph=False,
-        text_threshold=0.6,
-        low_text=0.3,
-        link_threshold=0.3,
-        canvas_size=2560,
-        mag_ratio=1.5,
-        slope_ths=0.1,
-        height_ths=0.5,
-        width_ths=0.5,
-        decoder="beamsearch",
-        beamWidth=5,
-        batch_size=1,
-        workers=0,
-        allowlist="АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюяABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,;:!?()[]{}<>\"'«»—–-+%#@&*=/\\|",
-    )
+    base = dict(params) if params else ocr_readtext_params(load_ocr_profile())
+    if base.get("allowlist") in (None, "", "none"):
+        base.pop("allowlist", None)
+    base.setdefault("allowlist", OCR_ALLOWLIST_WITH_SPACE)
+    params = base
     params.update(overrides)
     try:
         raw = reader.readtext(np_img, **params)
@@ -5777,7 +6036,7 @@ def _ocr_readtext(reader, np_img, **overrides):
                 continue
         except Exception:
             continue
-        if not text or conf < 0.25:
+        if not text or conf < float(min_conf):
             continue
         x, y = _bbox_center(bbox)
         items.append((y, x, text, conf))
@@ -5806,23 +6065,47 @@ def _ocr_readtext(reader, np_img, **overrides):
     return text.strip(), avg_conf, len(items)
 
 
-def _ocr_tesseract_fallback(img) -> str:
-    """v1.43: Fallback на Tesseract, если EasyOCR не нашёл текст (опционально)."""
+def _ocr_tesseract_fallback(img, opts: dict = None) -> str:
+    """v1.43/v1.47: Fallback на Tesseract (язык/порог — из профиля OCR)."""
     try:
         import pytesseract  # type: ignore
-        from PIL import Image as _Img
-        # Tesseract лучше работает на grayscale + threshold
+        o = dict((opts or {}))
+        lang = str(o.get("lang") or "rus+eng")
+        thr = int(o.get("threshold", 150) or 0)
         gray = img.convert("L")
-        try:
-            gray = gray.point(lambda p: 255 if p > 150 else 0, mode="L")
-        except Exception:
-            pass
-        return pytesseract.image_to_string(gray, lang="rus+eng").strip()
+        if thr > 0:
+            try:
+                gray = gray.point(lambda p: 255 if p > thr else 0, mode="L")
+            except Exception:
+                pass
+        return pytesseract.image_to_string(gray, lang=lang).strip()
     except Exception:
         return ""
 
 
-def _ocr_image_bytes(data: bytes, diag: dict = None) -> str:
+def _get_ocr_reader():
+    """Ленивая загрузка EasyOCR-модели (потокобезопасно, v1.46)."""
+    global _EASYOCR_READER
+    with _OCR_ENGINE_LOCK:
+        if _EASYOCR_READER is not None:
+            return _EASYOCR_READER
+        import easyocr
+        try:
+            _EASYOCR_READER = easyocr.Reader(["ru", "en"], verbose=False, gpu=True)
+            dev_str = f"GPU: {_CUDA_DEVICE_NAME}" if _CUDA_DEVICE_NAME else "GPU"
+            print(f"  ⚡ [EasyOCR] Модель загружена на {dev_str}")
+        except Exception as _gpu_e:
+            print(f"  ℹ [EasyOCR] Запуск на GPU не удался ({_gpu_e}), переключение на CPU...")
+            _EASYOCR_READER = easyocr.Reader(["ru", "en"], verbose=False, gpu=False)
+            print("  ℹ [EasyOCR] Модель загружена на CPU")
+    return _EASYOCR_READER
+
+
+def _ocr_image_bytes(data: bytes, diag: dict = None, profile: dict = None) -> str:
+    """v1.47: распознавание по профилю (движок, предобработка, параметры, проходы).
+
+    profile=None → берётся ocr_profile.json (если файла нет — дефолты).
+    """
     global _last_ocr_engine
     if diag is None:
         diag = {}
@@ -5835,6 +6118,10 @@ def _ocr_image_bytes(data: bytes, diag: dict = None) -> str:
         _last_ocr_engine = ""
         return ""
 
+    prof = profile or load_ocr_profile()
+    diag["profile"] = prof.get("name") or "default"
+    engine = str(prof.get("engine") or "easyocr").lower()
+
     try:
         from PIL import Image
         import io
@@ -5845,86 +6132,87 @@ def _ocr_image_bytes(data: bytes, diag: dict = None) -> str:
         get_logger().debug(f"OCR PIL open failed: {e}")
         return ""
 
-    # v1.43: Предобработка (апскейл, контраст, инверсия, рамка)
+    # Предобработка по параметрам профиля
     try:
-        img_proc, applied = _ocr_preprocess_image(img)
+        img_proc, applied = _ocr_preprocess_image(img, prof.get("preprocess") or {})
         diag["preprocess"] = ",".join(applied) if applied else "none"
     except Exception:
         img_proc = img
         diag["preprocess"] = "failed"
 
-    # Распознавание текста через EasyOCR (v1.43: оптимизированные параметры)
+    params = ocr_readtext_params(prof)
+    min_conf = float((prof.get("easyocr") or {}).get("min_conf", 0.25))
+    passes = [str(x).lower() for x in (prof.get("passes") or ["proc"])]
+    t_opts = prof.get("tesseract") or {}
+
+    # Движок Tesseract — без EasyOCR
+    if engine == "tesseract":
+        t_text = _ocr_tesseract_fallback(img_proc, t_opts)
+        if t_text:
+            _last_ocr_engine = "Tesseract"
+            diag["engine"] = "Tesseract"
+            diag["passes"] = "tesseract"
+            return t_text.strip()
+        diag["error"] = "tesseract_empty"
+        _last_ocr_engine = ""
+        return ""
+
     easyocr_err = None
     best_text = ""
     best_conf = 0.0
     try:
-        global _EASYOCR_READER
         try:
             import ssl
             ssl._create_default_https_context = ssl._create_unverified_context
         except Exception:
             pass
 
-        import easyocr
         import numpy as np
-        # v1.46: модель создаётся под локом — OCR теперь в несколько потоков
-        with _OCR_ENGINE_LOCK:
-            if _EASYOCR_READER is None:
-                try:
-                    _EASYOCR_READER = easyocr.Reader(["ru", "en"], verbose=False, gpu=True)
-                    dev_str = f"GPU: {_CUDA_DEVICE_NAME}" if _CUDA_DEVICE_NAME else "GPU"
-                    print(f"  ⚡ [EasyOCR] Модель загружена на {dev_str}")
-                except Exception as _gpu_e:
-                    print(f"  ℹ [EasyOCR] Запуск на GPU не удался ({_gpu_e}), переключение на CPU...")
-                    _EASYOCR_READER = easyocr.Reader(["ru", "en"], verbose=False, gpu=False)
-                    print("  ℹ [EasyOCR] Модель загружена на CPU")
+        reader = _get_ocr_reader()
 
-        # Проход 1: предобработанное изображение
-        with _OCR_ENGINE_LOCK:
-            text1, conf1, n1 = _ocr_readtext(_EASYOCR_READER, np.array(img_proc))
-        if text1:
-            best_text, best_conf = text1, conf1
-            diag["passes"] = f"proc:{n1}@{conf1:.2f}"
-
-        # Проход 2: оригинал (если предобработка ухудшила результат или пусто)
-        if not best_text or best_conf < 0.55:
+        sources = {
+            "proc": lambda: img_proc,
+            "orig": lambda: img,
+            "rot180": lambda: img_proc.rotate(180, expand=True),
+            "orig_rot180": lambda: img.rotate(180, expand=True),
+        }
+        done = []
+        for pname in passes:
+            make = sources.get(pname)
+            if make is None:
+                continue
             try:
                 with _OCR_ENGINE_LOCK:
-                    text2, conf2, n2 = _ocr_readtext(_EASYOCR_READER, np.array(img))
-                diag["passes"] = diag.get("passes", "") + f" orig:{n2}@{conf2:.2f}"
-                if text2 and (not best_text or conf2 > best_conf or len(text2) > len(best_text) * 1.3):
-                    best_text, best_conf = text2, conf2
+                    text, conf, n = _ocr_readtext(
+                        reader, np.array(make()), params=params, min_conf=min_conf
+                    )
             except Exception:
-                pass
-
-        # Проход 3: повёрнутое на 180° (для перевёрнутых фото)
-        if not best_text:
-            try:
-                from PIL import Image as _I
-                rot = img_proc.rotate(180, expand=True)
-                with _OCR_ENGINE_LOCK:
-                    text3, conf3, n3 = _ocr_readtext(_EASYOCR_READER, np.array(rot))
-                diag["passes"] = diag.get("passes", "") + f" rot180:{n3}@{conf3:.2f}"
-                if text3:
-                    best_text, best_conf = text3, conf3
-            except Exception:
-                pass
+                continue
+            done.append(f"{pname}:{n}@{conf:.2f}")
+            if not text:
+                continue
+            # Лучший проход: уверенность, при близкой — длина текста
+            if (not best_text) or conf > best_conf + 0.02 or (
+                abs(conf - best_conf) <= 0.02 and len(text) > len(best_text)
+            ):
+                best_text, best_conf = text, conf
+        if done:
+            diag["passes"] = " ".join(done)
 
         if best_text:
             _last_ocr_engine = "EasyOCR"
             diag["engine"] = "EasyOCR"
             diag["confidence"] = round(best_conf, 3)
             return best_text.strip()
-        else:
-            diag["easyocr_empty"] = True
+        diag["easyocr_empty"] = True
     except Exception as e:
         easyocr_err = str(e)
         diag["easyocr_error"] = easyocr_err
         get_logger().debug(f"OCR EasyOCR error: {e}")
 
-    # v1.43: Fallback на Tesseract
+    # Fallback на Tesseract
     try:
-        t_text = _ocr_tesseract_fallback(img_proc)
+        t_text = _ocr_tesseract_fallback(img_proc, t_opts)
         if t_text and len(t_text.strip()) >= 3:
             _last_ocr_engine = "Tesseract"
             diag["engine"] = "Tesseract"
@@ -5940,6 +6228,7 @@ def _ocr_image_bytes(data: bytes, diag: dict = None) -> str:
     else:
         diag["error"] = "no_ocr_engines_available"
     return ""
+
 
 _IMAGE_HOSTS = (
     "ibb.co", "i.ibb.co", "imgur.com", "i.imgur.com",
@@ -8468,8 +8757,9 @@ class SelectiveParserWindow(tk.Toplevel):
         r5.pack(fill="x", pady=2)
         tk.Label(r5, text="⏱ Пауза перед запросом (стр./тема), сек:", bg=C["panel"],
                  fg=C["text"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(6, 4))
-        self.v_delay_min = tk.StringVar(value=f"{PAGE_DELAY_MIN:g}")
-        self.v_delay_max = tk.StringVar(value=f"{PAGE_DELAY_MAX:g}")
+        # v1.47: используем общие переменные приложения — пауза одна для всех этапов
+        self.v_delay_min = getattr(self.app, "v_delay_min", None) or tk.StringVar(value=f"{PAGE_DELAY_MIN:g}")
+        self.v_delay_max = getattr(self.app, "v_delay_max", None) or tk.StringVar(value=f"{PAGE_DELAY_MAX:g}")
         for var in (self.v_delay_min, self.v_delay_max):
             tk.Entry(r5, textvariable=var, width=5, bg=C["entry"], fg=C["text"],
                      insertbackground=C["text"], relief="flat",
@@ -8483,10 +8773,6 @@ class SelectiveParserWindow(tk.Toplevel):
             _cfg_pm = _cfg.get("selective_page_mode", "")
             if _cfg_pm in SEL_PAGE_MODES:
                 self.v_page_mode.set(_cfg_pm)
-            if _cfg.get("request_delay_min") is not None:
-                self.v_delay_min.set(str(_cfg["request_delay_min"]))
-            if _cfg.get("request_delay_max") is not None:
-                self.v_delay_max.set(str(_cfg["request_delay_max"]))
         except Exception:
             pass
 
@@ -8729,16 +9015,8 @@ class SelectiveParserWindow(tk.Toplevel):
         if not docx_fname.lower().endswith(".docx"):
             docx_fname += ".docx"
 
-        # v1.46.1: темп запросов к форуму (пауза между страницами/темами)
-        try:
-            _dmin = float(str(self.v_delay_min.get()).replace(",", "."))
-            _dmax = float(str(self.v_delay_max.get()).replace(",", "."))
-        except Exception:
-            _dmin, _dmax = PAGE_DELAY_MIN, PAGE_DELAY_MAX
-        _dmin, _dmax = self.app.http.apply_request_delays(_dmin, _dmax)
-        self.v_delay_min.set(f"{_dmin:g}")
-        self.v_delay_max.set(f"{_dmax:g}")
-        self.app.project.save_config({"request_delay_min": _dmin, "request_delay_max": _dmax})
+        # v1.46.1/v1.47: темп запросов к форуму (общая настройка Этапов 2/3 и парсера)
+        _dmin, _dmax = self.app._apply_delay_settings(save=True, log=False)
         self.app._log(f"⏱ Темп: пауза перед запросом к форуму {_dmin:g}–{_dmax:g} с "
                       f"(быстрый путь {self.app.http.fast_delay_min:g}–{self.app.http.fast_delay_max:g} с)", "info")
 
@@ -9967,6 +10245,729 @@ class ParticipationWindow(tk.Toplevel):
         self.app._log(f"🎯 Участвующих разделов сохранено: {len(selected_urls)}", "ok")
         self.destroy()
 
+class OcrLabWindow(tk.Toplevel):
+    """v1.47: лаборатория калибровки OCR по эталонному тексту.
+
+    Пользователь загружает картинки, вставляет напротив каждой точный текст,
+    запускает перебор вариантов распознавания — программа считает CER/WER-метрику
+    (ocr_similarity), показывает точность каждого варианта и сохраняет лучший
+    профиль в ocr_profile.json, который использует основной парсер.
+    """
+
+    IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif")
+
+    def __init__(self, master, app=None):
+        super().__init__(master)
+        self.app = app
+        self.title("🔬 OCR-лаборатория — калибровка по эталону")
+        self.geometry("1520x940")
+        self.minsize(1150, 720)
+        self.configure(bg=C["bg"])
+
+        self.items = []          # [{"path": str, "ref": str, "best": str}]
+        self.idx = -1
+        self._busy = False
+        self._photo = None
+        self._last_variants = {}
+        self._results = []
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._build_ui()
+        self._load_refs()
+        self._profile_to_fields(load_ocr_profile())
+        self._refresh_list()
+
+    # ── построение интерфейса ────────────────────────────────────────────
+    def _mk_btn(self, parent, text, cmd, color=None):
+        return tk.Button(parent, text=text, command=cmd, bg=color or C["panel2"],
+                         fg=C["text"], activebackground=C["sel"], activeforeground=C["text"],
+                         relief="flat", bd=0, padx=10, pady=4,
+                         font=("Segoe UI", 9, "bold"), cursor="hand2")
+
+    def _build_ui(self):
+        top = tk.Frame(self, bg=C["panel"], pady=6, padx=8)
+        top.pack(fill="x")
+        for text, cmd, color in (
+            ("➕ Изображения", self.add_files, C["accent"]),
+            ("📁 Папка", self.add_folder, C["accent2"]),
+            ("🗑 Убрать", self.remove_current, C["red"]),
+            ("▶ Тест вариантов", self.run_current, C["green"]),
+            ("🧪 Авто-калибровка", self.auto_calibrate, C["orange"]),
+            ("💾 Применить выбранный вариант", self.apply_selected, C["purple"]),
+        ):
+            self._mk_btn(top, text, cmd, color).pack(side="left", padx=3)
+
+        self.v_fast = tk.BooleanVar(value=True)
+        tk.Checkbutton(top, text="быстрая калибровка (5 вариантов)", variable=self.v_fast,
+                       bg=C["panel"], fg=C["sub"], selectcolor=C["entry"],
+                       activebackground=C["panel"], activeforeground=C["text"],
+                       font=("Segoe UI", 8)).pack(side="left", padx=8)
+        self.lbl_profile = tk.Label(top, text="", bg=C["panel"], fg=C["sub"],
+                                    font=("Segoe UI", 8))
+        self.lbl_profile.pack(side="right", padx=8)
+
+        paned = tk.PanedWindow(self, orient="horizontal", bg=C["bg"], sashwidth=6, bd=0)
+        paned.pack(fill="both", expand=True, padx=8, pady=(6, 2))
+
+        # Левая колонка — список картинок
+        lf = tk.Frame(paned, bg=C["panel"])
+        tk.Label(lf, text="Изображения", bg=C["panel"], fg=C["accent"],
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=6, pady=(4, 2))
+        self.lbl_count = tk.Label(lf, text="", bg=C["panel"], fg=C["sub"],
+                                  font=("Segoe UI", 8))
+        self.lbl_count.pack(anchor="w", padx=6)
+        lb_wrap = tk.Frame(lf, bg=C["panel"])
+        lb_wrap.pack(fill="both", expand=True, padx=4, pady=4)
+        self.listbox = tk.Listbox(lb_wrap, bg=C["entry"], fg=C["text"],
+                                  selectbackground=C["sel"], selectforeground=C["text"],
+                                  highlightthickness=1, highlightbackground=C["border"],
+                                  relief="flat", font=("Segoe UI", 9), activestyle="none")
+        sb = tk.Scrollbar(lb_wrap, command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.listbox.pack(side="left", fill="both", expand=True)
+        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+        paned.add(lf, minsize=230, width=270)
+
+        # Центр — превью
+        cf = tk.Frame(paned, bg=C["panel"])
+        self.canvas = tk.Canvas(cf, bg=C["entry"], highlightthickness=1,
+                                highlightbackground=C["border"], bd=0)
+        self.canvas.pack(fill="both", expand=True, padx=4, pady=4)
+        self.lbl_img = tk.Label(cf, text="Загрузите изображения", bg=C["panel"],
+                                fg=C["sub"], font=("Segoe UI", 8), anchor="w", justify="left")
+        self.lbl_img.pack(fill="x", padx=6, pady=(0, 4))
+        paned.add(cf, minsize=360, width=620)
+
+        # Правая колонка — эталон и лучший результат
+        rf = tk.Frame(paned, bg=C["panel"])
+        tk.Label(rf, text="Эталонный текст (вставьте точный текст картинки вручную)",
+                 bg=C["panel"], fg=C["green"], font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=6, pady=(4, 2))
+        self.txt_ref = tk.Text(rf, height=11, wrap="word", bg=C["entry"], fg=C["text"],
+                               insertbackground=C["text"], relief="flat", bd=0,
+                               font=("Segoe UI", 9), undo=True)
+        self.txt_ref.pack(fill="both", expand=True, padx=6)
+        self.txt_ref.bind("<KeyRelease>", lambda e: self._save_current_ref())
+
+        tk.Label(rf, text="Лучшее распознавание", bg=C["panel"], fg=C["accent2"],
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=6, pady=(6, 2))
+        self.txt_best = tk.Text(rf, height=11, wrap="word", bg=C["entry"], fg=C["text"],
+                                relief="flat", bd=0, font=("Segoe UI", 9))
+        self.txt_best.pack(fill="both", expand=True, padx=6, pady=(0, 4))
+        paned.add(rf, minsize=380, width=560)
+
+        # Параметры
+        pf = tk.LabelFrame(self, text=" Параметры распознавания ", bg=C["panel"],
+                           fg=C["accent"], font=("Segoe UI", 9, "bold"),
+                           bd=0, padx=8, pady=4)
+        pf.pack(fill="x", padx=8, pady=(4, 2))
+        self.fields = {}
+        specs = [
+            ("engine", "движок", ["easyocr", "tesseract"]),
+            ("allowlist", "allowlist", ["with_space", "no_space", "none"]),
+            ("passes", "проходы", None),
+            ("upscale", "upscale", None),
+            ("contrast", "контраст", None),
+            ("sharpness", "резкость", None),
+            ("border", "рамка", None),
+            ("text_threshold", "text_thr", None),
+            ("low_text", "low_text", None),
+            ("link_threshold", "link_thr", None),
+            ("mag_ratio", "mag_ratio", None),
+            ("width_ths", "width_ths", None),
+            ("canvas_size", "canvas", None),
+            ("min_conf", "min_conf", None),
+        ]
+        for i, (key, label, choices) in enumerate(specs):
+            row, col = divmod(i, 7)
+            cell = tk.Frame(pf, bg=C["panel"])
+            cell.grid(row=row, column=col, sticky="w", padx=6, pady=2)
+            tk.Label(cell, text=label, bg=C["panel"], fg=C["sub"],
+                     font=("Segoe UI", 8)).pack(anchor="w")
+            var = tk.StringVar()
+            self.fields[key] = var
+            if choices:
+                om = tk.OptionMenu(cell, var, *choices)
+                om.configure(bg=C["entry"], fg=C["text"], activebackground=C["sel"],
+                             activeforeground=C["text"], highlightthickness=0,
+                             relief="flat", font=("Segoe UI", 8), width=11)
+                om["menu"].configure(bg=C["entry"], fg=C["text"])
+                om.pack(anchor="w")
+            else:
+                tk.Entry(cell, textvariable=var, width=13, bg=C["entry"], fg=C["text"],
+                         insertbackground=C["text"], relief="flat", bd=0,
+                         font=("Segoe UI", 8)).pack(anchor="w")
+
+        checks = tk.Frame(pf, bg=C["panel"])
+        checks.grid(row=0, column=7, rowspan=2, sticky="nw", padx=6)
+        self.v_invert = tk.BooleanVar(value=False)
+        self.v_median = tk.BooleanVar(value=True)
+        self.v_paragraph = tk.BooleanVar(value=False)
+        for text, var in (("инверсия", self.v_invert), ("median3", self.v_median),
+                          ("paragraph", self.v_paragraph)):
+            tk.Checkbutton(checks, text=text, variable=var, bg=C["panel"], fg=C["text"],
+                           selectcolor=C["entry"], activebackground=C["panel"],
+                           activeforeground=C["text"], font=("Segoe UI", 8)).pack(anchor="w")
+
+        btn_row = tk.Frame(self, bg=C["bg"])
+        btn_row.pack(fill="x", padx=8)
+        self._mk_btn(btn_row, "▶ Тест с этими параметрами", self.test_fields,
+                     C["accent"]).pack(side="left", padx=(0, 4))
+        self._mk_btn(btn_row, "💾 Сохранить параметры как профиль", self.save_fields_profile,
+                     C["green"]).pack(side="left", padx=4)
+        self._mk_btn(btn_row, "↺ Профиль по умолчанию", self.reset_profile,
+                     C["red"]).pack(side="left", padx=4)
+        self.lbl_status = tk.Label(btn_row, text="", bg=C["bg"], fg=C["sub"],
+                                   font=("Segoe UI", 8), anchor="w")
+        self.lbl_status.pack(side="left", fill="x", expand=True, padx=8)
+
+        # Результаты
+        resf = tk.Frame(self, bg=C["bg"])
+        resf.pack(fill="x", padx=8, pady=(2, 6))
+        cols = ("variant", "score", "cer", "wer", "time", "chars")
+        self.tree = ttk.Treeview(resf, columns=cols, show="headings", height=6,
+                                 style="FM.Treeview", selectmode="browse")
+        for c, t, w in (("variant", "Вариант", 360), ("score", "Точность", 85),
+                        ("cer", "CER", 70), ("wer", "WER", 70),
+                        ("time", "Время, с", 75), ("chars", "Символов", 75)):
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=w, anchor="w" if c == "variant" else "center")
+        tsb = tk.Scrollbar(resf, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tsb.set)
+        tsb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="x", expand=True)
+        self.tree.bind("<Double-1>", self._show_variant_text)
+
+    # ── список изображений и эталоны ─────────────────────────────────────
+    def _load_refs(self):
+        try:
+            path = Path(SERVERS_ROOT) / OCR_LAB_REFS_FILE
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self._refs = data if isinstance(data, dict) else {}
+            else:
+                self._refs = {}
+        except Exception:
+            self._refs = {}
+
+    def _save_refs(self):
+        try:
+            refs = {it["path"]: it.get("ref", "") for it in self.items if it.get("ref", "").strip()}
+            refs.update({k: v for k, v in getattr(self, "_refs", {}).items()
+                         if k in refs or Path(k).is_file()})
+            (Path(SERVERS_ROOT) / OCR_LAB_REFS_FILE).write_text(
+                json.dumps(refs, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._refs = refs
+        except Exception as e:
+            get_logger().debug(f"ocr_lab_refs: {e}")
+
+    def _initial_dir(self):
+        """Стартовая папка диалога — images/ последнего проекта, если есть."""
+        try:
+            root = Path(SERVERS_ROOT)
+            direct = root / IMAGES_SUBDIR
+            if direct.is_dir():
+                return str(direct)
+            for d in root.rglob(IMAGES_SUBDIR):
+                if d.is_dir():
+                    return str(d)
+        except Exception:
+            pass
+        return None
+
+    def add_files(self):
+        kwargs = {}
+        init = self._initial_dir()
+        if init:
+            kwargs["initialdir"] = init
+        paths = filedialog.askopenfilenames(
+            parent=self, title="Изображения для калибровки",
+            filetypes=[("Изображения", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff"),
+                       ("Все файлы", "*.*")], **kwargs)
+        self._add_paths(paths)
+
+    def add_folder(self):
+        kwargs = {}
+        init = self._initial_dir()
+        if init:
+            kwargs["initialdir"] = init
+        folder = filedialog.askdirectory(parent=self, title="Папка с изображениями", **kwargs)
+        if not folder:
+            return
+        paths = [str(p) for p in sorted(Path(folder).rglob("*"))
+                 if p.is_file() and p.suffix.lower() in self.IMG_EXTS]
+        self._add_paths(paths)
+
+    def _add_paths(self, paths):
+        known = {it["path"] for it in self.items}
+        added = 0
+        for raw in paths or []:
+            path = str(Path(raw).resolve())
+            if path in known:
+                continue
+            self.items.append({"path": path,
+                               "ref": getattr(self, "_refs", {}).get(path, ""),
+                               "best": ""})
+            known.add(path)
+            added += 1
+        self._refresh_list()
+        if added:
+            self._select(len(self.items) - added)
+        self._status(f"Добавлено изображений: {added}")
+
+    def remove_current(self):
+        if self.idx < 0 or self.idx >= len(self.items):
+            return
+        item = self.items.pop(self.idx)
+        try:
+            self._refs.pop(item["path"], None)
+        except Exception:
+            pass
+        self._refresh_list()
+        if self.items:
+            self._select(min(self.idx, len(self.items) - 1))
+        else:
+            self.idx = -1
+            self.txt_ref.delete("1.0", "end")
+            self.txt_best.delete("1.0", "end")
+            self.canvas.delete("all")
+        self._save_refs()
+
+    def _refresh_list(self):
+        self.listbox.delete(0, "end")
+        for it in self.items:
+            mark = "✔ " if it.get("ref", "").strip() else "   "
+            self.listbox.insert("end", mark + Path(it["path"]).name)
+        self._update_count()
+
+    def _update_count(self):
+        with_ref = sum(1 for it in self.items if it.get("ref", "").strip())
+        self.lbl_count.configure(text=f"{len(self.items)} шт., с эталоном: {with_ref}")
+
+    def _select(self, i):
+        if not (0 <= i < len(self.items)):
+            return
+        self._save_current_ref()
+        self.idx = i
+        self.listbox.selection_clear(0, "end")
+        self.listbox.selection_set(i)
+        self.listbox.see(i)
+        self._load_current()
+
+    def _on_select(self, _evt=None):
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        i = int(sel[0])
+        if i == self.idx:
+            return
+        self._save_current_ref()
+        self.idx = i
+        self._load_current()
+
+    def _load_current(self):
+        if not (0 <= self.idx < len(self.items)):
+            return
+        it = self.items[self.idx]
+        self.txt_ref.delete("1.0", "end")
+        self.txt_ref.insert("1.0", it.get("ref", ""))
+        self.txt_best.delete("1.0", "end")
+        self.txt_best.insert("1.0", it.get("best", ""))
+        self.tree.delete(*self.tree.get_children())
+        self._show_image(it["path"])
+        self._save_refs()
+
+    def _save_current_ref(self):
+        if not (0 <= self.idx < len(self.items)):
+            return
+        self.items[self.idx]["ref"] = self.txt_ref.get("1.0", "end").strip()
+        # Обновляем только метку строки — без пересборки списка на каждый символ
+        try:
+            mark = "✔ " if self.items[self.idx]["ref"] else "   "
+            self.listbox.delete(self.idx)
+            self.listbox.insert(self.idx, mark + Path(self.items[self.idx]["path"]).name)
+            self.listbox.selection_set(self.idx)
+        except Exception:
+            pass
+        self._update_count()
+
+    def _show_image(self, path):
+        try:
+            from PIL import Image, ImageTk
+        except Exception:
+            self.lbl_img.configure(text=f"{path}\n(Pillow не установлен — превью недоступно)")
+            return
+        try:
+            img = Image.open(path).convert("RGB")
+            cw = max(self.canvas.winfo_width(), 400)
+            ch = max(self.canvas.winfo_height(), 400)
+            img.thumbnail((cw - 12, ch - 12), Image.LANCZOS)
+            self._photo = ImageTk.PhotoImage(img)
+            self.canvas.delete("all")
+            self.canvas.create_image(cw // 2, ch // 2, image=self._photo, anchor="center")
+            self.lbl_img.configure(text=f"{Path(path).name}  ·  {img.width}×{img.height}")
+        except Exception as e:
+            self.lbl_img.configure(text=f"{path}\nошибка превью: {e}")
+
+    # ── параметры ↔ профиль ──────────────────────────────────────────────
+    def _profile_to_fields(self, prof):
+        pre = prof.get("preprocess") or {}
+        eo = prof.get("easyocr") or {}
+        self.fields["engine"].set(str(prof.get("engine") or "easyocr"))
+        self.fields["allowlist"].set(str(eo.get("allowlist") or "with_space"))
+        self.fields["passes"].set(",".join(str(p) for p in (prof.get("passes") or ["proc"])))
+        self.fields["upscale"].set(str(pre.get("upscale", 0)))
+        self.fields["contrast"].set(str(pre.get("contrast", 1.25)))
+        self.fields["sharpness"].set(str(pre.get("sharpness", 1.6)))
+        self.fields["border"].set(str(pre.get("border", 20)))
+        self.fields["text_threshold"].set(str(eo.get("text_threshold", 0.6)))
+        self.fields["low_text"].set(str(eo.get("low_text", 0.3)))
+        self.fields["link_threshold"].set(str(eo.get("link_threshold", 0.3)))
+        self.fields["mag_ratio"].set(str(eo.get("mag_ratio", 1.5)))
+        self.fields["width_ths"].set(str(eo.get("width_ths", 0.5)))
+        self.fields["canvas_size"].set(str(eo.get("canvas_size", 2560)))
+        self.fields["min_conf"].set(str(eo.get("min_conf", 0.25)))
+        self.v_invert.set(bool(pre.get("invert")))
+        self.v_median.set(bool(pre.get("median3", True)))
+        self.v_paragraph.set(bool(eo.get("paragraph", False)))
+        self.lbl_profile.configure(text=f"профиль: {prof.get('name') or 'default'}")
+
+    def _num(self, key, cast=float, default=0.0):
+        try:
+            return cast(float(str(self.fields[key].get()).replace(",", ".")))
+        except Exception:
+            return default
+
+    def _profile_from_fields(self):
+        prof = load_ocr_profile()
+        prof["name"] = "manual"
+        prof["engine"] = self.fields["engine"].get().strip() or "easyocr"
+        passes = [p.strip().lower() for p in self.fields["passes"].get().split(",") if p.strip()]
+        prof["passes"] = passes or ["proc"]
+        pre = prof.setdefault("preprocess", {})
+        pre["upscale"] = self._num("upscale", float, 0.0)
+        pre["contrast"] = self._num("contrast", float, 1.25)
+        pre["sharpness"] = self._num("sharpness", float, 1.6)
+        pre["border"] = self._num("border", int, 20)
+        pre["invert"] = bool(self.v_invert.get())
+        pre["invert_auto"] = not pre["invert"]
+        pre["median3"] = bool(self.v_median.get())
+        eo = prof.setdefault("easyocr", {})
+        eo["allowlist"] = self.fields["allowlist"].get().strip() or "with_space"
+        eo["text_threshold"] = self._num("text_threshold", float, 0.6)
+        eo["low_text"] = self._num("low_text", float, 0.3)
+        eo["link_threshold"] = self._num("link_threshold", float, 0.3)
+        eo["mag_ratio"] = self._num("mag_ratio", float, 1.5)
+        eo["width_ths"] = self._num("width_ths", float, 0.5)
+        eo["canvas_size"] = self._num("canvas_size", int, 2560)
+        eo["min_conf"] = self._num("min_conf", float, 0.25)
+        eo["paragraph"] = bool(self.v_paragraph.get())
+        return prof
+
+    def save_fields_profile(self):
+        prof = self._profile_from_fields()
+        prof["name"] = "manual"
+        path = save_ocr_profile(prof)
+        self._mirror_to_config(prof)
+        self.lbl_profile.configure(text=f"профиль: manual ({path.name})")
+        self._status(f"Сохранено: {path}")
+        self._log("💾 Профиль OCR сохранён (manual) — применяется и в основном парсере")
+
+    def reset_profile(self):
+        if not messagebox.askyesno("Профиль OCR", "Вернуть параметры по умолчанию?", parent=self):
+            return
+        path = Path(SERVERS_ROOT) / OCR_PROFILE_FILE
+        try:
+            if path.is_file():
+                path.unlink()
+        except Exception:
+            pass
+        _OCR_PROFILE_CACHE["mtime"] = None
+        _OCR_PROFILE_CACHE["profile"] = None
+        # убираем копию из config.json, иначе она восстановится при следующем старте
+        try:
+            proj = getattr(self.app, "project", None)
+            if proj is not None:
+                cfg = proj.load_config()
+                if cfg.pop("ocr_profile", None) is not None:
+                    proj.cfg.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
+                                        encoding="utf-8")
+        except Exception as e:
+            get_logger().debug(f"reset ocr_profile в config.json: {e}")
+        self._profile_to_fields(load_ocr_profile(force=True))
+        self._status("Профиль сброшен на параметры по умолчанию")
+
+    # ── запуск распознавания ─────────────────────────────────────────────
+    def _variants(self, quick=False):
+        variants = ocr_lab_variants(self._profile_from_fields())
+        if quick:
+            keep = ("1.", "2.", "3.", "4.", "7.")
+            variants = [(n, p) for n, p in variants if n.startswith(keep)]
+        self._last_variants = {n: p for n, p in variants}
+        return variants
+
+    def test_fields(self):
+        if self.idx < 0:
+            messagebox.showinfo("OCR-лаборатория", "Сначала выберите изображение.", parent=self)
+            return
+        self._save_current_ref()
+        variants = [("Параметры из полей", self._profile_from_fields())]
+        self._last_variants = {variants[0][0]: variants[0][1]}
+        self._start_worker([self.items[self.idx]], variants, quick=False, auto=False)
+
+    def run_current(self):
+        if self.idx < 0:
+            messagebox.showinfo("OCR-лаборатория", "Сначала выберите изображение.", parent=self)
+            return
+        self._save_current_ref()
+        self._start_worker([self.items[self.idx]], self._variants(quick=bool(self.v_fast.get())),
+                           quick=True, auto=False)
+
+    def auto_calibrate(self):
+        items = [it for it in self.items if it.get("ref", "").strip()]
+        if not items:
+            messagebox.showinfo(
+                "OCR-лаборатория",
+                "Нет эталонов. Выберите картинку, вставьте справа точный текст — "
+                "и повторите для нескольких изображений.", parent=self)
+            return
+        self._save_current_ref()
+        items = [it for it in self.items if it.get("ref", "").strip()]
+        if not messagebox.askyesno(
+                "Авто-калибровка",
+                f"Проверить варианты на {len(items)} изображениях с эталоном?\n"
+                f"Это может занять несколько минут.", parent=self):
+            return
+        self._start_worker(items, self._variants(quick=bool(self.v_fast.get())),
+                           quick=True, auto=True)
+
+    def _start_worker(self, items, variants, quick=False, auto=False):
+        if self._busy:
+            messagebox.showinfo("OCR-лаборатория", "Распознавание уже идёт.", parent=self)
+            return
+        self._busy = True
+        self._live_best = -1.0
+        self.tree.delete(*self.tree.get_children())
+        threading.Thread(target=self._worker,
+                         args=(list(items), list(variants), quick, auto),
+                         daemon=True).start()
+
+    def _worker(self, items, variants, quick, auto):
+        total = len(items) * len(variants)
+        results = []   # (item_path, variant_name, text, score, dt, chars)
+        k = 0
+        try:
+            for it in items:
+                try:
+                    data = Path(it["path"]).read_bytes()
+                except Exception as e:
+                    self._ui_status(f"не прочитать {it['path']}: {e}")
+                    continue
+                for name, prof in variants:
+                    k += 1
+                    self._ui_status(f"[{k}/{total}] {name} · {Path(it['path']).name}")
+                    t0 = time.time()
+                    diag = {}
+                    try:
+                        text = _ocr_image_bytes(data, diag=diag, profile=prof)
+                    except Exception as e:
+                        text = ""
+                        diag["error"] = str(e)
+                    dt = time.time() - t0
+                    ref = (it.get("ref") or "").strip()
+                    if ref:
+                        score = ocr_similarity(ref, text)
+                        cer, wer = ocr_error_rates(ref, text)
+                    else:
+                        score, cer, wer = None, None, None
+                    results.append((it["path"], name, text, score, dt, len(text),
+                                    diag, cer, wer))
+                    if not auto:
+                        self._ui_live_row(name, text, score, dt, len(text), cer, wer)
+                    self._ui_status(f"[{k}/{total}] {name}: "
+                                    + (f"{score * 100:.1f} %" if score is not None else f"{len(text)} симв.")
+                                    + f" за {dt:.1f} с")
+            self.after(0, lambda: self._finish(results, variants, auto))
+        except Exception as e:
+            self.after(0, lambda err=str(e): self._error(err))
+        finally:
+            self._busy = False
+
+    def _error(self, msg):
+        self._status(f"Ошибка: {msg}")
+        messagebox.showerror("OCR-лаборатория", msg, parent=self)
+
+    def _finish(self, results, variants, auto):
+        self._results = results
+        self.tree.delete(*self.tree.get_children())
+
+        # Диагностика: ни один вариант не дал текста (нет движка / битые картинки)
+        if results and not any((r[2] or "").strip() for r in results):
+            errs = [r[6].get("error") for r in results
+                    if len(r) > 6 and isinstance(r[6], dict) and r[6].get("error")]
+            tail = f" ({errs[0]})" if errs else ""
+            self._status("Текст не распознан ни одним вариантом — проверьте, что установлены "
+                         f"EasyOCR/Tesseract{tail}")
+
+        if auto:
+            # Средняя точность по вариантам (только изображения с эталоном)
+            ranked = ocr_aggregate_scores(results)
+            for r in ranked:
+                self.tree.insert("", "end", values=(
+                    r["name"], f"{r['score'] * 100:.1f} %",
+                    f"{r['cer'] * 100:.1f} %", f"{r['wer'] * 100:.1f} %",
+                    f"{r['time']:.1f}", r["chars"]))
+            if not ranked:
+                self._status("Не удалось посчитать точность — проверьте эталоны.")
+                return
+            best_name = ranked[0]["name"]
+            best_mean = ranked[0]["score"]
+            best_n = ranked[0]["n"]
+            self.tree.selection_set(self.tree.get_children()[0])
+            self._status(f"Лучший вариант: {best_name} — {best_mean * 100:.1f} % "
+                         f"на {best_n} изобр.")
+            # Автоматически применяем лучший способ — пользователю не нужно
+            # ничего выбирать вручную (вернуть заводские значения можно кнопкой «↺»).
+            prof = copy.deepcopy(self._last_variants.get(best_name) or self._profile_from_fields())
+            prof["name"] = f"auto: {best_name}"
+            prof["calibration"] = {"score": round(best_mean, 4),
+                                   "images": best_n,
+                                   "updated": datetime.now().isoformat(timespec="seconds")}
+            path = save_ocr_profile(prof)
+            self._mirror_to_config(prof)
+            self._profile_to_fields(prof)
+            self.lbl_profile.configure(text=f"профиль: auto ({path.name})")
+            self._log(f"🧪 OCR-калибровка: выбран «{best_name}» "
+                      f"({best_mean * 100:.1f} %, {best_n} изобр.) — сохранён в {path.name}")
+            messagebox.showinfo(
+                "Авто-калибровка",
+                f"Лучший способ:\n{best_name}\nТочность: {best_mean * 100:.1f} %\n\n"
+                f"Профиль сохранён в {path.name} и уже применяется парсером.\n"
+                f"Вернуть заводские параметры — кнопка «↺ Профиль по умолчанию».",
+                parent=self)
+            return
+
+        # Один снимок: таблица вариантов + лучший текст
+        ranked = sorted(results, key=lambda r: (r[3] is not None, r[3] or 0.0, r[5]), reverse=True)
+        for _path, name, _text, score, dt, chars, _diag, cer, wer in ranked:
+            self.tree.insert("", "end", values=(
+                name,
+                f"{score * 100:.1f} %" if score is not None else "—",
+                f"{cer * 100:.1f} %" if cer is not None else "—",
+                f"{wer * 100:.1f} %" if wer is not None else "—",
+                f"{dt:.1f}", chars))
+        if ranked and self.idx >= 0:
+            best = ranked[0]
+            self.items[self.idx]["best"] = best[2]
+            self.txt_best.delete("1.0", "end")
+            self.txt_best.insert("1.0", best[2])
+            if self.tree.get_children():
+                self.tree.selection_set(self.tree.get_children()[0])
+            if best[3] is not None:
+                self._status(f"Лучший вариант: {best[1]} — {best[3] * 100:.1f} %")
+            else:
+                self._status(f"Готово: {len(ranked)} вариантов, эталон не задан — точность не считается")
+
+    def _show_variant_text(self, _evt=None):
+        """Двойной клик по строке — показать текст этого варианта справа."""
+        sel = self.tree.selection()
+        if not sel:
+            return
+        name = str(self.tree.item(sel[0], "values")[0])
+        for row in self._results:
+            if len(row) < 7:
+                continue
+            _path, vname, text, score = row[0], row[1], row[2], row[3]
+            if vname == name:
+                self.txt_best.delete("1.0", "end")
+                self.txt_best.insert("1.0", text)
+                if score is not None:
+                    cer = row[7] if len(row) > 7 else None
+                    wer = row[8] if len(row) > 8 else None
+                    tail = f" · CER {cer * 100:.1f} % · WER {wer * 100:.1f} %" if cer is not None else ""
+                    self._status(f"Показан вариант «{name}» — {score * 100:.1f} %{tail}")
+                else:
+                    self._status(f"Показан вариант «{name}» — {len(text)} символов")
+                return
+
+    def apply_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("OCR-лаборатория",
+                                "Выберите строку с вариантом в таблице результатов.", parent=self)
+            return
+        name = str(self.tree.item(sel[0], "values")[0])
+        prof = self._last_variants.get(name)
+        if not prof:
+            messagebox.showinfo("OCR-лаборатория",
+                                "Этот вариант не сохранён в списке. Нажмите «Тест с этими параметрами» "
+                                "или сохраните параметры как профиль.", parent=self)
+            return
+        prof = copy.deepcopy(prof)
+        prof["name"] = f"выбран: {name}"
+        path = save_ocr_profile(prof)
+        self._mirror_to_config(prof)
+        self.lbl_profile.configure(text=f"профиль: {prof['name']} ({path.name})")
+        self._status(f"Профиль сохранён: {path.name}")
+        self._log(f"💾 Профиль OCR: «{name}» сохранён в {path.name}")
+
+    # ── мелочи ────────────────────────────────────────────────────────────
+    def _status(self, text):
+        self.lbl_status.configure(text=text)
+
+    def _ui_status(self, text):
+        try:
+            self.after(0, lambda: self.lbl_status.configure(text=text))
+        except Exception:
+            pass
+
+    def _ui_live_row(self, name, text, score, dt, chars, cer=None, wer=None):
+        """v1.47: строка результата появляется сразу после варианта (не в конце)."""
+        def _do():
+            try:
+                self.tree.insert("", "end", values=(
+                    name, f"{score * 100:.1f} %" if score is not None else "—",
+                    f"{cer * 100:.1f} %" if cer is not None else "—",
+                    f"{wer * 100:.1f} %" if wer is not None else "—",
+                    f"{dt:.1f}", chars))
+                if text and (score is None or score > getattr(self, "_live_best", -1.0)):
+                    if score is not None:
+                        self._live_best = score
+                    self.txt_best.delete("1.0", "end")
+                    self.txt_best.insert("1.0", text)
+            except Exception:
+                pass
+        try:
+            self.after(0, _do)
+        except Exception:
+            pass
+
+    def _log(self, msg):
+        try:
+            if self.app and hasattr(self.app, "_log"):
+                self.app._log(msg, "info")
+        except Exception:
+            pass
+
+    def _mirror_to_config(self, prof):
+        """v1.47: профиль дублируется в config.json проекта (ключ ocr_profile)."""
+        try:
+            if self.app is not None and hasattr(self.app, "project"):
+                self.app.project.save_config({"ocr_profile": copy.deepcopy(prof)})
+        except Exception as e:
+            get_logger().debug(f"ocr_profile → config.json: {e}")
+
+    def _on_close(self):
+        self._save_current_ref()
+        self._save_refs()
+        try:
+            if self.app:
+                self.app._ocr_lab = None
+        except Exception:
+            pass
+        self.destroy()
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -9981,6 +10982,32 @@ class App(tk.Tk):
         self.http.browser_ensurer = self._ensure_fetch_browser
         self.executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
         self.project = Project(FORUM_BASE_URL)
+
+        # v1.47: единая настройка темпа для Этапов 2, 3 и выборочного парсера
+        self.v_delay_min = tk.StringVar(value=f"{PAGE_DELAY_MIN:g}")
+        self.v_delay_max = tk.StringVar(value=f"{PAGE_DELAY_MAX:g}")
+        try:
+            _cfg0 = self.project.load_config()
+            if _cfg0.get("request_delay_min") is not None:
+                self.v_delay_min.set(str(_cfg0["request_delay_min"]))
+            if _cfg0.get("request_delay_max") is not None:
+                self.v_delay_max.set(str(_cfg0["request_delay_max"]))
+        except Exception:
+            pass
+        try:
+            self._apply_delay_settings(save=False, log=False)
+        except Exception:
+            pass
+
+        # v1.47: профиль OCR мог сохраниться в config.json — переносим в файл движка
+        try:
+            if not ocr_profile_path().is_file():
+                _cfg_prof = self.project.load_config().get("ocr_profile")
+                if isinstance(_cfg_prof, dict) and _cfg_prof:
+                    save_ocr_profile(_cfg_prof)
+        except Exception:
+            pass
+
         self.nodes = []
         self._scanner = None
         self._login_browser = None
@@ -10241,8 +11268,11 @@ class App(tk.Tk):
                                           self._show_selective_parser, C["purple"])
         self.btn_history = self._mk_btn(bar2, "📜 История",
                                         self._show_history, C["accent2"])
+        self.btn_ocr_lab = self._mk_btn(bar2, "🔬 OCR-лаборатория",
+                                        self._show_ocr_lab, C["green"])
         for b in (self.btn_mark_general, self.btn_mark_server,
-                  self.btn_unmark, self.btn_selective, self.btn_history):
+                  self.btn_unmark, self.btn_selective, self.btn_history,
+                  self.btn_ocr_lab):
             b.pack(side="left", padx=3)
 
         self.v_marks_info = tk.StringVar(value="📜 Общие: 0   🖥 Сервер: 0")
@@ -10287,6 +11317,24 @@ class App(tk.Tk):
         self.rb_s3_json.pack(side="left", padx=1)
         tk.Label(bar3, text="по одному или всё сразу: скан → документы (+clean)",
                  bg=C["panel"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="right", padx=10)
+
+        # v1.47: настраиваемая пауза для Этапов 2 и 3 (общая с выборочным парсером)
+        tempo = tk.Frame(outer, bg=C["panel2"], pady=4, padx=10)
+        tempo.pack(fill="x")
+        tk.Label(tempo, text="⏱ Пауза перед запросом (Этап 2/3), сек:", bg=C["panel2"],
+                 fg=C["text"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 4))
+        for var in (self.v_delay_min, self.v_delay_max):
+            ent = tk.Entry(tempo, textvariable=var, width=5, bg=C["entry"], fg=C["text"],
+                           insertbackground=C["text"], relief="flat",
+                           font=("Segoe UI", 9), justify="center")
+            ent.pack(side="left", padx=2)
+            ent.bind("<Return>", lambda e: self._apply_delay_settings())
+            ent.bind("<FocusOut>", lambda e: self._apply_delay_settings())
+        tk.Label(tempo, text="(от — до; 0 = без паузы, выше риск бана)  ·  быстрый путь ≈40 %",
+                 bg=C["panel2"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
+        tk.Button(tempo, text="Применить", command=self._apply_delay_settings,
+                  bg=C["accent"], fg=C["text"], relief="flat", bd=0, padx=8, pady=2,
+                  font=("Segoe UI", 8, "bold"), cursor="hand2").pack(side="right", padx=4)
 
     def _on_tree_double_click(self, event):
         iid = self.tree.identify_row(event.y)
@@ -12566,6 +13614,8 @@ class App(tk.Tk):
     def _do_scan_deep(self, _servers=None, _chain=False):
         if self._running:
             return
+        # v1.47: пауза из полей панели «Конвейер» (общая для Этапов 2/3)
+        self._apply_delay_settings(save=True, log=False)
         if not self.nodes:
             messagebox.showinfo(
                 "Нет данных",
@@ -13078,6 +14128,8 @@ class App(tk.Tk):
     def _do_generate(self, _servers=None, _mode=None):
         if self._running:
             return
+        # v1.47: пауза из полей панели «Конвейер» (общая для Этапов 2/3)
+        self._apply_delay_settings(save=True, log=False)
         general_nodes = find_marked_nodes(self.nodes, "general")
         server_nodes = self._server_root_nodes()
         if not server_nodes:
@@ -13880,6 +14932,46 @@ class App(tk.Tk):
         except Exception as e:
             try:
                 messagebox.showerror("История", str(e))
+            except Exception:
+                pass
+
+    def _apply_delay_settings(self, save=True, log=True):
+        """v1.47: применяет паузу из полей (Этапы 2/3, выборочный парсер)."""
+        try:
+            _dmin = float(str(self.v_delay_min.get()).replace(",", "."))
+            _dmax = float(str(self.v_delay_max.get()).replace(",", "."))
+        except Exception:
+            _dmin, _dmax = PAGE_DELAY_MIN, PAGE_DELAY_MAX
+        a, b = self.http.apply_request_delays(_dmin, _dmax)
+        self.v_delay_min.set(f"{a:g}")
+        self.v_delay_max.set(f"{b:g}")
+        if save:
+            try:
+                self.project.save_config({"request_delay_min": a, "request_delay_max": b})
+            except Exception:
+                pass
+        if log:
+            try:
+                self._log(f"⏱ Темп: пауза {a:g}–{b:g} с (быстрый путь "
+                          f"{self.http.fast_delay_min:g}–{self.http.fast_delay_max:g} с)", "info")
+            except Exception:
+                pass
+        return a, b
+
+    def _show_ocr_lab(self):
+        """v1.47: отдельное окно калибровки OCR по эталонному тексту."""
+        try:
+            if getattr(self, "_ocr_lab", None) is not None and self._ocr_lab.winfo_exists():
+                self._ocr_lab.lift()
+                self._ocr_lab.focus_force()
+                return
+        except Exception:
+            pass
+        try:
+            self._ocr_lab = OcrLabWindow(self, self)
+        except Exception as e:
+            try:
+                messagebox.showerror("OCR-лаборатория", str(e))
             except Exception:
                 pass
 
