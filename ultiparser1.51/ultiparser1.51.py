@@ -1,5 +1,6 @@
 import io
 import os
+import functools
 import copy
 import base64
 import re
@@ -11185,16 +11186,17 @@ class OcrLabWindow(tk.Toplevel):
                 cand["is_baseline"] = True
                 best = {"mean": mean, "prof": cand["prof"], "desc": cand["desc"],
                         "cid": cid, "cand": cand}
-                self.after(0, lambda cid=cid, cand=cand, mean=mean:
-                           self._search_row(cid, cand, mean=mean))
+                self.after(0, functools.partial(
+                    self._search_row, cid, cand, mean=mean))
                 # Кто-то успел финализироваться до базы — применяем, если лучше.
                 if pending_best is not None and pending_best["mean"] > best["mean"] + 1e-9:
                     best = pending_best
-                    self.after(0, lambda prof=copy.deepcopy(best["prof"]),
-                               mean=best["mean"], cid=best["cid"]:
-                               self._apply_live_best(prof, mean, cid))
-                    self.after(0, lambda b=best: self._search_row(
-                        b["cid"], b["cand"], best=True, mean=b["mean"]))
+                    self.after(0, functools.partial(
+                        self._apply_live_best, copy.deepcopy(best["prof"]),
+                        best["mean"], best["cid"]))
+                    self.after(0, functools.partial(
+                        self._search_row, best["cid"], best["cand"],
+                        best=True, mean=best["mean"]))
                 pending_best = None
                 return False, mean
 
@@ -11206,17 +11208,17 @@ class OcrLabWindow(tk.Toplevel):
                 # Пока планка неизвестна — только запоминаем лучшего кандидата.
                 if pending_best is None or mean > pending_best["mean"] + 1e-9:
                     pending_best = info
-                self.after(0, lambda cid=cid, cand=cand, mean=mean:
-                           self._search_row(cid, cand, mean=mean))
+                self.after(0, functools.partial(
+                    self._search_row, cid, cand, mean=mean))
                 return False, mean
 
             is_best = mean > best["mean"] + 1e-9
             if is_best:
                 best = info
-                self.after(0, lambda prof=copy.deepcopy(cand["prof"]), mean=mean, cid=cid:
-                           self._apply_live_best(prof, mean, cid))
-            self.after(0, lambda cid=cid, cand=cand, is_best=is_best, mean=mean:
-                       self._search_row(cid, cand, best=is_best, mean=mean))
+                self.after(0, functools.partial(
+                    self._apply_live_best, copy.deepcopy(cand["prof"]), mean, cid))
+            self.after(0, functools.partial(
+                self._search_row, cid, cand, best=is_best, mean=mean))
             return is_best, mean
 
         def _enqueue(cid, prof):
@@ -11280,8 +11282,8 @@ class OcrLabWindow(tk.Toplevel):
                 if not cand["done"]:
                     if cand["idx_left"]:
                         # промежуточное среднее по уже проверенным картинкам
-                        self.after(0, lambda cid=cid, cand=cand:
-                                   self._search_row(cid, cand, partial=True))
+                        self.after(0, functools.partial(
+                            self._search_row, cid, cand, partial=True))
                     else:
                         _is_best, mean = _finalize(cid, cand)
                         self.after(0, lambda: self._search_progress(checks, next_cid, best))
