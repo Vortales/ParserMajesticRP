@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.48"
+PARSER_VERSION = "1.49"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -10442,6 +10442,11 @@ class OcrLabWindow(tk.Toplevel):
                            font=("Segoe UI", 9), justify="center")
             ent.pack(side="left")
             self._bind_clipboard(ent)
+        self.v_apply_now = tk.BooleanVar(value=True)
+        tk.Checkbutton(srow, text="применять лучший сразу", variable=self.v_apply_now,
+                       bg=C["panel2"], fg=C["green"], selectcolor=C["entry"],
+                       activebackground=C["panel2"], activeforeground=C["text"],
+                       font=("Segoe UI", 8)).pack(side="left", padx=(10, 4))
         self.btn_stop_search = tk.Button(
             srow, text="⏹ Стоп", command=self._stop_search, bg=C["red"], fg=C["text"],
             activebackground=C["sel"], activeforeground=C["text"], relief="flat", bd=0,
@@ -11083,6 +11088,31 @@ class OcrLabWindow(tk.Toplevel):
         except Exception:
             pass
 
+    def _apply_live_best(self, prof, mean, cid=None):
+        """v1.49: новый лучший вариант сразу сохраняется и применяется везде.
+
+        Профиль пишется в ocr_profile.json (его читает основной OCR при каждом
+        изображении) и дублируется в config.json проекта — перезапуск не нужен.
+        """
+        try:
+            if not self.v_apply_now.get():
+                return
+            p = copy.deepcopy(prof)
+            p["name"] = f"live: {ocr_describe_profile(p)}"
+            p["calibration"] = {
+                "score": round(float(mean), 4),
+                "updated": datetime.now().isoformat(timespec="seconds"),
+                "live": True,
+            }
+            save_ocr_profile(p)
+            self._mirror_to_config(p)
+            self._profile_to_fields(p)
+            self.lbl_profile.configure(text=f"профиль: live {mean * 100:.1f} %")
+            self._log(f"⭐ Лучший вариант {mean * 100:.1f} % применён сразу — "
+                      f"используется всем OCR (ocr_profile.json)")
+        except Exception as e:
+            get_logger().debug(f"live apply: {e}")
+
     def _search_progress(self, checks, variants, best):
         try:
             elapsed = int(time.time() - getattr(self, "_search_t0", time.time()))
@@ -11129,6 +11159,9 @@ class OcrLabWindow(tk.Toplevel):
             if is_best:
                 best = {"mean": mean, "prof": cand["prof"],
                         "desc": cand["desc"], "cid": cid}
+                # v1.49: сразу применяем новый лучший вариант во всей программе
+                self.after(0, lambda prof=copy.deepcopy(cand["prof"]), mean=mean, cid=cid:
+                           self._apply_live_best(prof, mean, cid))
             self.after(0, lambda cid=cid, cand=cand, is_best=is_best, mean=mean:
                        self._search_row(cid, cand, best=is_best, mean=mean))
             return is_best, mean

@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.48"', SRC)
+        self.assertIn('PARSER_VERSION = "1.49"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -884,6 +884,9 @@ class TestV147OcrLab(unittest.TestCase):
             def _search_finished(self, best, attempts, images):
                 self.finished.append((best, attempts, images))
 
+            def _apply_live_best(self, prof, mean, cid=None):
+                pass
+
             def _error(self, msg):
                 self.errors.append(msg)
 
@@ -952,6 +955,9 @@ class TestV147OcrLab(unittest.TestCase):
             def _search_finished(self, best, attempts, images):
                 self.finished.append((best, attempts, images))
 
+            def _apply_live_best(self, prof, mean, cid=None):
+                pass
+
             def _error(self, msg):
                 raise AssertionError(msg)
 
@@ -979,13 +985,52 @@ class TestV147OcrLab(unittest.TestCase):
         self.assertLessEqual(attempts, 6)
         self.assertLess(best["mean"], 0.99)
 
+    def test_live_apply_saves_profile(self):
+        """v1.49: новый лучший вариант сразу становится рабочим профилем."""
+        class FakeVar:
+            def __init__(self, v):
+                self.v = v
+
+            def get(self):
+                return self.v
+
+        class FakeLabel:
+            def configure(self, **k):
+                pass
+
+        fake = object.__new__(self.m.OcrLabWindow)
+        fake.v_apply_now = FakeVar(True)
+        fake.lbl_profile = FakeLabel()
+        fake._profile_to_fields = lambda prof: None
+        fake._log = lambda msg: None
+        fake._mirror_to_config = lambda prof: None
+
+        prof = self.m.load_ocr_profile()
+        prof["easyocr"]["link_threshold"] = 0.71
+        self.m.OcrLabWindow._apply_live_best(fake, prof, 0.97, 3)
+
+        saved = self.m.load_ocr_profile(force=True)
+        self.assertAlmostEqual(saved["calibration"]["score"], 0.97)
+        self.assertTrue(saved["calibration"]["live"])
+        self.assertAlmostEqual(saved["easyocr"]["link_threshold"], 0.71)
+
+        # галочка выключена — профиль не перезаписывается
+        fake.v_apply_now = FakeVar(False)
+        prof2 = self.m.load_ocr_profile()
+        prof2["easyocr"]["link_threshold"] = 0.11
+        self.m.OcrLabWindow._apply_live_best(fake, prof2, 0.50, 4)
+        saved2 = self.m.load_ocr_profile(force=True)
+        self.assertAlmostEqual(saved2["easyocr"]["link_threshold"], 0.71)
+
     # ── исходники/UI ──
     def test_source_ui(self):
-        self.assertIn('PARSER_VERSION = "1.48"', SRC)
+        self.assertIn('PARSER_VERSION = "1.49"', SRC)
         self.assertIn("class OcrLabWindow", SRC)
         self.assertIn("🔬 OCR-лаборатория", SRC)
         self.assertIn("def _show_ocr_lab", SRC)
         self.assertIn("Авто-калибровка", SRC)
+        self.assertIn("применять лучший сразу", SRC)
+        self.assertIn("_apply_live_best", SRC)
         self.assertIn("ocr_similarity", SRC)
         # пауза — общая для Этапов 2 и 3
         self.assertIn("Пауза перед запросом (Этап 2/3)", SRC)
