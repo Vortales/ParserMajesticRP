@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.47"
+PARSER_VERSION = "1.47.1"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -10341,19 +10341,21 @@ class OcrLabWindow(tk.Toplevel):
 
         # Правая колонка — эталон и лучший результат
         rf = tk.Frame(paned, bg=C["panel"])
-        tk.Label(rf, text="Эталонный текст (вставьте точный текст картинки вручную)",
+        tk.Label(rf, text="Эталонный текст (Ctrl+V — вставить; правая кнопка — меню)",
                  bg=C["panel"], fg=C["green"], font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=6, pady=(4, 2))
         self.txt_ref = tk.Text(rf, height=11, wrap="word", bg=C["entry"], fg=C["text"],
                                insertbackground=C["text"], relief="flat", bd=0,
                                font=("Segoe UI", 9), undo=True)
         self.txt_ref.pack(fill="both", expand=True, padx=6)
         self.txt_ref.bind("<KeyRelease>", lambda e: self._save_current_ref())
+        self._bind_clipboard(self.txt_ref)
 
         tk.Label(rf, text="Лучшее распознавание", bg=C["panel"], fg=C["accent2"],
                  font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=6, pady=(6, 2))
         self.txt_best = tk.Text(rf, height=11, wrap="word", bg=C["entry"], fg=C["text"],
                                 relief="flat", bd=0, font=("Segoe UI", 9))
         self.txt_best.pack(fill="both", expand=True, padx=6, pady=(0, 4))
+        self._bind_clipboard(self.txt_best)
         paned.add(rf, minsize=380, width=560)
 
         # Параметры
@@ -10394,9 +10396,11 @@ class OcrLabWindow(tk.Toplevel):
                 om["menu"].configure(bg=C["entry"], fg=C["text"])
                 om.pack(anchor="w")
             else:
-                tk.Entry(cell, textvariable=var, width=13, bg=C["entry"], fg=C["text"],
-                         insertbackground=C["text"], relief="flat", bd=0,
-                         font=("Segoe UI", 8)).pack(anchor="w")
+                ent = tk.Entry(cell, textvariable=var, width=13, bg=C["entry"], fg=C["text"],
+                               insertbackground=C["text"], relief="flat", bd=0,
+                               font=("Segoe UI", 8))
+                ent.pack(anchor="w")
+                self._bind_clipboard(ent)
 
         checks = tk.Frame(pf, bg=C["panel"])
         checks.grid(row=0, column=7, rowspan=2, sticky="nw", padx=6)
@@ -10437,6 +10441,81 @@ class OcrLabWindow(tk.Toplevel):
         tsb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="x", expand=True)
         self.tree.bind("<Double-1>", self._show_variant_text)
+
+    # ── буфер обмена (v1.47.1) ───────────────────────────────────────────
+    # На русской раскладке Tk присылает keysym «Cyrillic_em» вместо «v»,
+    # поэтому стандартный Ctrl+V не срабатывал. Ловим и физические клавиши,
+    # и виртуальные события, и правую кнопку мыши.
+    _CLIP_KEYS = {
+        "c": "copy", "cyrillic_es": "copy",
+        "v": "paste", "cyrillic_em": "paste",
+        "x": "cut", "cyrillic_che": "cut",
+        "a": "select_all", "cyrillic_ef": "select_all",
+    }
+    # Windows VK-коды: C=67, V=86, X=88, A=65 (не зависят от раскладки)
+    _CLIP_VK = {67: "copy", 86: "paste", 88: "cut", 65: "select_all"}
+
+    def _clip_action(self, widget, action):
+        try:
+            if action == "select_all":
+                if isinstance(widget, tk.Text):
+                    widget.tag_add("sel", "1.0", "end-1c")
+                    widget.mark_set("insert", "1.0")
+                    widget.see("insert")
+                else:
+                    widget.selection_range(0, "end")
+                    widget.icursor("end")
+            elif action in ("copy", "paste", "cut"):
+                widget.event_generate("<<" + action.capitalize() + ">>")
+        except Exception:
+            pass
+        return "break"
+
+    def _on_ctrl_key(self, event, widget):
+        keysym = (event.keysym or "").lower()
+        action = self._CLIP_KEYS.get(keysym)
+        if action is None and sys.platform == "win32":
+            action = self._CLIP_VK.get(getattr(event, "keycode", None))
+        if action is None:
+            return None
+        return self._clip_action(widget, action)
+
+    def _on_insert_key(self, event, widget, action):
+        return self._clip_action(widget, action)
+
+    def _bind_clipboard(self, widget):
+        """Ctrl+C/V/X/A, Shift+Insert, Ctrl+Insert и меню по правой кнопке."""
+        widget.bind("<Control-KeyPress>",
+                    lambda e, w=widget: self._on_ctrl_key(e, w), add="+")
+        widget.bind("<Shift-Insert>",
+                    lambda e, w=widget: self._on_insert_key(e, w, "paste"), add="+")
+        widget.bind("<Control-Insert>",
+                    lambda e, w=widget: self._on_insert_key(e, w, "copy"), add="+")
+        self._attach_clip_menu(widget)
+
+    def _attach_clip_menu(self, widget):
+        menu = tk.Menu(self, tearoff=0, bg=C["panel"], fg=C["text"],
+                       activebackground=C["sel"], activeforeground=C["text"],
+                       font=("Segoe UI", 9))
+        menu.add_command(label="Копировать   Ctrl+C",
+                         command=lambda w=widget: self._clip_action(w, "copy"))
+        menu.add_command(label="Вставить     Ctrl+V",
+                         command=lambda w=widget: self._clip_action(w, "paste"))
+        menu.add_command(label="Вырезать     Ctrl+X",
+                         command=lambda w=widget: self._clip_action(w, "cut"))
+        menu.add_separator()
+        menu.add_command(label="Выделить всё Ctrl+A",
+                         command=lambda w=widget: self._clip_action(w, "select_all"))
+
+        def _popup(event, w=widget, m=menu):
+            try:
+                w.focus_set()
+                m.tk_popup(event.x_root, event.y_root)
+            finally:
+                m.grab_release()
+
+        widget.bind("<Button-3>", _popup, add="+")
+        widget.bind("<Control-Button-1>", _popup, add="+")
 
     # ── список изображений и эталоны ─────────────────────────────────────
     def _load_refs(self):

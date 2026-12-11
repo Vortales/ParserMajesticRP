@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.47"', SRC)
+        self.assertIn('PARSER_VERSION = "1.47.1"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -767,9 +767,52 @@ class TestV147OcrLab(unittest.TestCase):
         self.assertEqual(self.m.ocr_error_rates("", ""), (0.0, 0.0))
         self.assertEqual(self.m.ocr_error_rates("", "текст"), (1.0, 1.0))
 
+    def test_clipboard_shortcuts(self):
+        """v1.47.1: Ctrl+C/V работают при русской раскладке."""
+        lab = self.m.OcrLabWindow
+        self.assertEqual(lab._CLIP_KEYS.get("v"), "paste")
+        self.assertEqual(lab._CLIP_KEYS.get("c"), "copy")
+        self.assertEqual(lab._CLIP_KEYS.get("x"), "cut")
+        self.assertEqual(lab._CLIP_KEYS.get("a"), "select_all")
+        # кириллические keysym'ы русской раскладки
+        self.assertEqual(lab._CLIP_KEYS.get("cyrillic_em"), "paste")   # М
+        self.assertEqual(lab._CLIP_KEYS.get("cyrillic_es"), "copy")    # С
+        self.assertEqual(lab._CLIP_KEYS.get("cyrillic_che"), "cut")    # Ч
+        self.assertEqual(lab._CLIP_KEYS.get("cyrillic_ef"), "select_all")  # Ф
+        # Windows VK-коды не зависят от раскладки
+        self.assertEqual(lab._CLIP_VK.get(86), "paste")
+        self.assertEqual(lab._CLIP_VK.get(67), "copy")
+        for frag in ("_bind_clipboard", "<Shift-Insert>", "<Control-Insert>",
+                     "Копировать   Ctrl+C", "Вставить     Ctrl+V",
+                     "action.capitalize()"):
+            self.assertIn(frag, SRC)
+
+    def test_clip_action_generates_events(self):
+        class FakeWidget:
+            def __init__(self):
+                self.events = []
+                self.selected = None
+
+            def event_generate(self, ev):
+                self.events.append(ev)
+
+            def selection_range(self, a, b):
+                self.selected = (a, b)
+
+            def icursor(self, pos):
+                pass
+
+        w = FakeWidget()
+        self.assertEqual(self.m.OcrLabWindow._clip_action(None, w, "paste"), "break")
+        self.assertEqual(w.events, ["<<Paste>>"])
+        self.m.OcrLabWindow._clip_action(None, w, "copy")
+        self.assertEqual(w.events[-1], "<<Copy>>")
+        self.m.OcrLabWindow._clip_action(None, w, "select_all")
+        self.assertEqual(w.selected, (0, "end"))
+
     # ── исходники/UI ──
     def test_source_ui(self):
-        self.assertIn('PARSER_VERSION = "1.47"', SRC)
+        self.assertIn('PARSER_VERSION = "1.47.1"', SRC)
         self.assertIn("class OcrLabWindow", SRC)
         self.assertIn("🔬 OCR-лаборатория", SRC)
         self.assertIn("def _show_ocr_lab", SRC)
