@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.45"', SRC)
+        self.assertIn('PARSER_VERSION = "1.45.1"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -152,6 +152,9 @@ class TestV145Source(unittest.TestCase):
         self.assertIn("def iter_image_blocks(", SRC)
         self.assertIn("def get_block_by_path(", SRC)
         self.assertIn("for b_path, b in iter_image_blocks(post.get(\"blocks\", [])):", SRC)
+
+    def test_unread_normalized(self):
+        self.assertIn(r"if re.search(r'/(unread|latest)/?$'", SRC)
 
     def test_dfs_children_full(self):
         self.assertIn('_pm = "full" if is_child else page_mode_val', SRC)
@@ -250,6 +253,75 @@ class TestV145Functional(unittest.TestCase):
                 {"type": "image", "src": "u"}]}]}]
         paths = [p for p, _ in self.m.iter_image_blocks(blocks)]
         self.assertEqual(paths, [[0, 0, 0]])
+
+
+class TestV145PaginationLoop(unittest.TestCase):
+    """Регрессия: на последней странице пагинация уходила 4→5→6→4…"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+        cls.root = ("https://forum.majestic-rp.ru/threads/"
+                    "postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869")
+
+    def _page_html(self, num, total=6, next_num=None):
+        def href(n):
+            return self.root + "/" if n == 1 else f"{self.root}/page-{n}"
+        # Окно номеров как у XenForo на последней странице: 1, 4, 5, 6
+        nums = [1, 4, 5, 6] if num >= 4 else [1, 2, 3, 6]
+        lis = "".join(
+            f'<li class="pageNav-page"><a href="{href(n)}">{n}</a></li>' for n in nums
+        )
+        nxt = (f'<a class="pageNav-jump pageNav-jump--next" href="{href(next_num)}">'
+               f'Вперед</a>') if next_num else ""
+        return (
+            f'<html><body><nav class="pageNav"><ul class="pageNav-main">{lis}</ul>'
+            f'{nxt}<input class="js-pageJumpPage" max="{total}" value="{num}"></nav>'
+            f'<article class="message" data-content="post-{num}001">'
+            f'<div class="message-body"><div class="bbWrapper">'
+            f'<p>Страница {num}</p></div></div></article></body></html>'
+        )
+
+    def test_last_page_has_no_next(self):
+        soup = self._soup_page(self._page_html(6, next_num=None))
+        self.assertIsNone(self.m.next_page_url(soup, self.root + "/page-6"))
+
+    def _soup_page(self, html):
+        from bs4 import BeautifulSoup
+        return BeautifulSoup(html, self.m.BS_PARSER)
+
+    def test_current_page_taken_from_url_not_root(self):
+        # На page-6 номера 1,4,5,6: следующих страниц нет
+        soup = self._soup_page(self._page_html(6))
+        self.assertIsNone(self.m.next_page_url(soup, self.root + "/page-6"))
+        # А с page-4 должна быть page-5
+        soup4 = self._soup_page(self._page_html(4, next_num=5))
+        self.assertEqual(self.m.next_page_url(soup4, self.root + "/page-4"),
+                         self.root + "/page-5")
+
+    def test_full_topic_parses_each_page_once(self):
+        """6 страниц должны быть загружены ровно по одному разу (без цикла)."""
+        pages = {}
+        for n in range(1, 7):
+            url = self.root + "/" if n == 1 else f"{self.root}/page-{n}"
+            pages[url] = self._page_html(n, next_num=(n + 1 if n < 6 else None))
+        calls = []
+
+        class FakeHttp:
+            def get(self, url, *a, **k):
+                u = url.split("#")[0].rstrip("/") or url
+                calls.append(u)
+                return pages.get(u) or pages.get(u + "/")
+
+        res = self.m.parse_thread_content(FakeHttp(), {"url": self.root + "/", "title": "T"},
+                                          first_post_only=False, max_pages=100)
+        self.assertEqual(res["pages_processed"], 6)
+        self.assertEqual(res["total_pages"], 6)
+        self.assertEqual(len(res["posts"]), 6)
+        # Каждая страница запрошена ровно один раз
+        self.assertEqual(len(calls), 6, calls)
+        self.assertEqual(len(set(calls)), 6, calls)
+        self.assertFalse(any("page-7" in c for c in calls), calls)
 
 
 if __name__ == "__main__":

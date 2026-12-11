@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.45"
+PARSER_VERSION = "1.45.1"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -2322,12 +2322,26 @@ def next_page_url(soup: BeautifulSoup, base: str):
         return None
 
     current = _page_number_of(base)
+    total = thread_total_pages(soup)
 
-    for sel in ("a.pageNav-jump--next", 'a[rel="next"]', "a.pageNav-jump--next"):
+    def _valid(nxt: str) -> bool:
+        """v1.45.1: только ВПЕРЁД и не дальше последней страницы.
+
+        Без этой проверки на последней странице fallback брал минимальный
+        номер из пагинации (4) и уходил в бесконечный цикл 4→5→6→4…
+        """
+        n = _page_number_of(nxt)
+        if n <= current:
+            return False
+        if total and n > total:
+            return False
+        return True
+
+    for sel in ("a.pageNav-jump--next", 'a[rel="next"]'):
         t = soup.select_one(sel)
         if t and t.get("href"):
             nxt = urljoin(base, t["href"])
-            if _page_number_of(nxt) > current or "/page-" not in nxt:
+            if _valid(nxt):
                 return nxt
 
     # Fallback 2: собрать все ссылки пагинации и взять минимальную > текущей
@@ -2340,7 +2354,7 @@ def next_page_url(soup: BeautifulSoup, base: str):
         if "/threads/" not in full.lower():
             continue
         n = _page_number_of(full)
-        if n > current:
+        if _valid(full):
             page_links.append((n, full))
     if page_links:
         page_links.sort(key=lambda x: x[0])
@@ -2351,9 +2365,10 @@ def next_page_url(soup: BeautifulSoup, base: str):
         tpl = el.get("data-page-url") or ""
         if "%page%" not in tpl:
             continue
-        total = thread_total_pages(soup)
         if total > current:
-            return urljoin(base, tpl.replace("%page%", str(current + 1)))
+            nxt = urljoin(base, tpl.replace("%page%", str(current + 1)))
+            if _valid(nxt):
+                return nxt
 
     return None
 
@@ -2367,7 +2382,7 @@ def collect_threads(http: HttpClient, forum_url: str, max_pages: int = 10000):
             break
         soup = BeautifulSoup(html, BS_PARSER)
         threads += extract_threads(soup, base)
-        url = next_page_url(soup, base)
+        url = next_page_url(soup, url)
         page += 1
     seen, uniq = set(), []
     for t in threads:
@@ -2820,6 +2835,15 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
     total_pages = 0
 
     while url and pages_processed < max_pages:
+        # v1.45.1: номер страницы и ключ дедупликации берём из РЕАЛЬНОГО URL.
+        # Раньше номер инкрементировался, а next_page_url() звался с корнем
+        # сайта — из-за этого на последней странице цикл уходил на page-4.
+        current_page_num = _page_number_of(url)
+        _page_key = (norm_thread_url(url), current_page_num)
+        if _page_key in visited_pages:
+            break
+        visited_pages.add(_page_key)
+
         s_page = None
         if em and pid:
             s_page = em.step_added(pid, f"Загрузка страницы {current_page_num}", "🌐")
@@ -2890,13 +2914,6 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
                     thread["title"] = real_h1
             except Exception:
                 pass
-        # v1.45: запоминаем страницу, чтобы не ходить по кругу
-        _page_key = norm_thread_url(url) + f"|page-{current_page_num}"
-        if _page_key in visited_pages:
-            if em and s_page:
-                em.step_state(s_page, "ok", "уже загружена")
-            break
-        visited_pages.add(_page_key)
         if not total_pages:
             total_pages = thread_total_pages(soup)
 
@@ -2919,8 +2936,7 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
             # v1.42: Режим парсинга только указанной страницы темы
             break
 
-        url = next_page_url(soup, base)
-        current_page_num += 1
+        url = next_page_url(soup, url)
 
     return {
         "title": thread["title"],
@@ -8992,6 +9008,11 @@ class SelectiveParserWindow(tk.Toplevel):
                 raw_u = thr.get("url", "")
                 norm_u = norm_thread_url(raw_u)
                 title = thr.get("title", "").strip() or "(без названия)"
+
+                # v1.45.1: /unread и /latest — не отдельные страницы, а редиректы
+                # на первую непрочитанную. Раньше из-за них делался лишний запрос.
+                if re.search(r'/(unread|latest)/?$', raw_u.split('?')[0].split('#')[0]):
+                    raw_u = norm_u
 
                 # v1.44: Если это ссылка на пост (/posts/<id>/), а тема этого
                 # поста уже была спарсена ранее в этом сеансе — не парсим
