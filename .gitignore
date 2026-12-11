@@ -5,3 +5,8 @@ ultiparser1.46/logs/
 ultiparser1.46/ocr_profile.json
 ultiparser1.46/ocr_lab_refs.json
 __pycache__/
+
+# Выпуск 1.51 — рабочие логи и профиль OCR
+ultiparser1.51/logs/
+ultiparser1.51/ocr_profile.json
+ultiparser1.51/ocr_lab_refs.json
