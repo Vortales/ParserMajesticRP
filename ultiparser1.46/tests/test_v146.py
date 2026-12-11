@@ -123,7 +123,7 @@ def _load_parser():
 
 class TestV145Source(unittest.TestCase):
     def test_version_145(self):
-        self.assertIn('PARSER_VERSION = "1.47.1"', SRC)
+        self.assertIn('PARSER_VERSION = "1.48"', SRC)
 
     def test_full_topic_is_default(self):
         # Главная причина бага: режим по умолчанию был "single" —
@@ -810,9 +810,178 @@ class TestV147OcrLab(unittest.TestCase):
         self.m.OcrLabWindow._clip_action(None, w, "select_all")
         self.assertEqual(w.selected, (0, "end"))
 
+    # ── v1.48: параллельный авто-поиск ──
+    def test_random_profile_in_ranges(self):
+        import random as _r
+        rng = _r.Random(1234)
+        prof = self.m.ocr_random_profile(self.m.load_ocr_profile(), rng)
+        pre, eo = prof["preprocess"], prof["easyocr"]
+        self.assertIn(pre["upscale"], self.m.OCR_SEARCH_UPSCALES)
+        self.assertIn(pre["border"], self.m.OCR_SEARCH_BORDERS)
+        for key in ("contrast", "sharpness"):
+            lo, hi = self.m.OCR_SEARCH_RANGES[key]
+            self.assertGreaterEqual(pre[key], lo)
+            self.assertLessEqual(pre[key], hi)
+        for key in self.m.OCR_SEARCH_NUM_KEYS:
+            lo, hi = self.m.OCR_SEARCH_RANGES[key]
+            self.assertGreaterEqual(eo[key], lo)
+            self.assertLessEqual(eo[key], hi)
+        self.assertIn(eo["allowlist"], ("with_space", "no_space", "none"))
+        self.assertIn(prof["engine"], ("easyocr", "tesseract"))
+        self.assertTrue(prof["passes"])
+
+    def test_mutate_profile_keeps_structure(self):
+        import random as _r
+        rng = _r.Random(7)
+        base = self.m.load_ocr_profile()
+        for _ in range(50):
+            prof = self.m.ocr_mutate_profile(base, rng)
+            self.assertIn("preprocess", prof)
+            self.assertIn("easyocr", prof)
+            self.assertIn("passes", prof)
+            lo, hi = self.m.OCR_SEARCH_RANGES["link_threshold"]
+            self.assertGreaterEqual(prof["easyocr"]["link_threshold"], lo)
+            self.assertLessEqual(prof["easyocr"]["link_threshold"], hi)
+
+    def test_describe_profile(self):
+        desc = self.m.ocr_describe_profile(self.m.load_ocr_profile())
+        self.assertIn("eng=easyocr", desc)
+        self.assertIn("al=with_space", desc)
+        self.assertLess(len(desc), 160)
+
+    def test_parallel_search_reaches_target(self):
+        """Контроллер+воркеры: находят вариант 100 % и останавливаются сами."""
+        import queue as _q
+        import threading as _th
+        import time as _time
+        import types as _types
+        import random as _r
+
+        ref = "ОФИС ГЕНЕРАЛЬНОГО ПРОКУРОРА"
+        subset = [{"path": f"/tmp/img{i}.png", "ref": ref} for i in range(3)]
+
+        class FakeLab:
+            def __init__(self):
+                self._search_stop = _th.Event()
+                self._search_q = _q.Queue()
+                self._search_res = _q.Queue()
+                self._img_cache = {it["path"]: b"img" for it in subset}
+                self._search_t0 = _time.time()
+                self.rows = []
+                self.finished = []
+                self.errors = []
+                self.v_target = _types.SimpleNamespace(get=lambda: "99")
+
+            def after(self, _delay, fn):
+                fn()
+
+            def _search_row(self, cid, cand, best=False, mean=None):
+                self.rows.append((cid, best, mean))
+
+            def _search_progress(self, *a, **k):
+                pass
+
+            def _search_finished(self, best, attempts, images):
+                self.finished.append((best, attempts, images))
+
+            def _error(self, msg):
+                self.errors.append(msg)
+
+        fake = FakeLab()
+        old_ocr = self.m._ocr_image_bytes
+        old_rng = self.m.random.Random
+
+        def fake_ocr(data, diag=None, profile=None):
+            lt = float(((profile or {}).get("easyocr") or {}).get("link_threshold", 0.3))
+            return ref if lt >= 0.5 else "ОФИСАГЕНЕРАЛЬНОГОПРОКУРОРА"
+
+        self.m._ocr_image_bytes = fake_ocr
+        self.m.random.Random = lambda *a, **k: old_rng(42)
+        try:
+            workers = [_th.Thread(target=self.m.OcrLabWindow._search_worker, args=(fake,),
+                                  daemon=True) for _ in range(2)]
+            for w in workers:
+                w.start()
+            self.m.OcrLabWindow._search_controller(
+                fake, subset, self.m.load_ocr_profile(), 0.99, 40, 2)
+            fake._search_stop.set()
+            fake._search_q.put(None)
+            for w in workers:
+                w.join(timeout=2.0)
+        finally:
+            self.m._ocr_image_bytes = old_ocr
+            self.m.random.Random = old_rng
+
+        self.assertFalse(fake.errors)
+        self.assertEqual(len(fake.finished), 1)
+        best, attempts, images = fake.finished[0]
+        self.assertIsNotNone(best)
+        self.assertGreaterEqual(best["mean"], 0.99)
+        self.assertEqual(images, 3)
+        self.assertGreater(attempts, 0)
+        self.assertTrue(any(r[1] for r in fake.rows))   # есть строка «★ ЛУЧШИЙ»
+
+    def test_parallel_search_honours_limit(self):
+        import queue as _q
+        import threading as _th
+        import time as _time
+        import types as _types
+
+        subset = [{"path": f"/tmp/b{i}.png", "ref": "ТЕКСТ"} for i in range(2)]
+
+        class FakeLab:
+            def __init__(self):
+                self._search_stop = _th.Event()
+                self._search_q = _q.Queue()
+                self._search_res = _q.Queue()
+                self._img_cache = {it["path"]: b"img" for it in subset}
+                self._search_t0 = _time.time()
+                self.rows = []
+                self.finished = []
+                self.v_target = _types.SimpleNamespace(get=lambda: "100")
+
+            def after(self, _delay, fn):
+                fn()
+
+            def _search_row(self, cid, cand, best=False, mean=None):
+                self.rows.append((cid, best, mean))
+
+            def _search_progress(self, *a, **k):
+                pass
+
+            def _search_finished(self, best, attempts, images):
+                self.finished.append((best, attempts, images))
+
+            def _error(self, msg):
+                raise AssertionError(msg)
+
+        fake = FakeLab()
+        old_ocr = self.m._ocr_image_bytes
+
+        def fake_ocr(data, diag=None, profile=None):
+            return "СОВСЕМ ДРУГОЙ ТЕКСТ"
+
+        self.m._ocr_image_bytes = fake_ocr
+        try:
+            w = _th.Thread(target=self.m.OcrLabWindow._search_worker, args=(fake,), daemon=True)
+            w.start()
+            self.m.OcrLabWindow._search_controller(
+                fake, subset, self.m.load_ocr_profile(), 1.0, 6, 1)
+            fake._search_stop.set()
+            fake._search_q.put(None)
+            w.join(timeout=2.0)
+        finally:
+            self.m._ocr_image_bytes = old_ocr
+
+        self.assertEqual(len(fake.finished), 1)
+        best, attempts, _images = fake.finished[0]
+        self.assertIsNotNone(best)
+        self.assertLessEqual(attempts, 6)
+        self.assertLess(best["mean"], 0.99)
+
     # ── исходники/UI ──
     def test_source_ui(self):
-        self.assertIn('PARSER_VERSION = "1.47.1"', SRC)
+        self.assertIn('PARSER_VERSION = "1.48"', SRC)
         self.assertIn("class OcrLabWindow", SRC)
         self.assertIn("🔬 OCR-лаборатория", SRC)
         self.assertIn("def _show_ocr_lab", SRC)

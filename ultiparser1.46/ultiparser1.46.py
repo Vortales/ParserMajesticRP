@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 
 PARSER_NAME = "ultiparser"
-PARSER_VERSION = "1.47.1"
+PARSER_VERSION = "1.48"
 
 def _pip(pkg: str) -> bool:
     try:
@@ -5841,6 +5841,116 @@ def ocr_error_rates(reference: str, recognized: str) -> tuple:
     return round(cer, 4), round(wer, 4)
 
 
+# ── v1.48: пространство поиска для авто-калибровки ───────────────────────
+OCR_SEARCH_RANGES = {
+    "contrast": (0.9, 1.8),
+    "sharpness": (1.0, 2.5),
+    "text_threshold": (0.4, 0.8),
+    "low_text": (0.2, 0.45),
+    "link_threshold": (0.2, 0.8),
+    "mag_ratio": (1.0, 2.3),
+    "width_ths": (0.2, 0.9),
+    "height_ths": (0.3, 0.9),
+}
+OCR_SEARCH_UPSCALES = (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+OCR_SEARCH_BORDERS = (0, 10, 20, 30, 40)
+OCR_SEARCH_CANVAS = (2000, 2560, 3200, 4000)
+OCR_SEARCH_ALLOWLISTS = ("with_space", "with_space", "no_space", "none")
+OCR_SEARCH_PASSES = (["proc"], ["proc"], ["proc", "orig"],
+                     ["proc", "orig", "rot180"])
+OCR_SEARCH_NUM_KEYS = ("text_threshold", "low_text", "link_threshold",
+                       "mag_ratio", "width_ths", "height_ths")
+
+
+def _clamp(v, lo, hi):
+    return lo if v < lo else hi if v > hi else v
+
+
+def ocr_random_profile(base: dict = None, rng=None) -> dict:
+    """v1.48: случайная точка в пространстве параметров OCR."""
+    rng = rng or random.Random()
+    prof = copy.deepcopy(base or OCR_DEFAULT_PROFILE)
+    pre = prof.setdefault("preprocess", {})
+    eo = prof.setdefault("easyocr", {})
+    pre["upscale"] = rng.choice(OCR_SEARCH_UPSCALES)
+    pre["contrast"] = round(rng.uniform(*OCR_SEARCH_RANGES["contrast"]), 2)
+    pre["sharpness"] = round(rng.uniform(*OCR_SEARCH_RANGES["sharpness"]), 2)
+    pre["border"] = rng.choice(OCR_SEARCH_BORDERS)
+    pre["median3"] = rng.random() < 0.6
+    pre["invert"] = rng.random() < 0.15
+    pre["invert_auto"] = not pre["invert"]
+    for key in OCR_SEARCH_NUM_KEYS:
+        eo[key] = round(rng.uniform(*OCR_SEARCH_RANGES[key]), 2)
+    eo["canvas_size"] = rng.choice(OCR_SEARCH_CANVAS)
+    eo["paragraph"] = rng.random() < 0.2
+    eo["allowlist"] = rng.choice(OCR_SEARCH_ALLOWLISTS)
+    prof["passes"] = copy.deepcopy(rng.choice(OCR_SEARCH_PASSES))
+    prof["engine"] = "easyocr" if rng.random() > 0.08 else "tesseract"
+    return prof
+
+
+def ocr_mutate_profile(profile: dict, rng=None, strength: float = 0.30) -> dict:
+    """v1.48: локальная мутация профиля (1–3 параметра) вокруг лучшего."""
+    rng = rng or random.Random()
+    prof = copy.deepcopy(profile or OCR_DEFAULT_PROFILE)
+    pre = prof.setdefault("preprocess", {})
+    eo = prof.setdefault("easyocr", {})
+    keys = ("upscale", "contrast", "sharpness", "border", "median3",
+            "text_threshold", "low_text", "link_threshold", "mag_ratio",
+            "width_ths", "height_ths", "canvas_size", "paragraph",
+            "allowlist", "passes", "engine")
+    for key in rng.sample(keys, k=rng.randint(1, 3)):
+        if key == "upscale":
+            pre[key] = rng.choice(OCR_SEARCH_UPSCALES)
+        elif key in ("contrast", "sharpness"):
+            lo, hi = OCR_SEARCH_RANGES[key]
+            cur = float(pre.get(key) or (lo + hi) / 2)
+            pre[key] = round(_clamp(cur * (1 + rng.uniform(-strength, strength)), lo, hi), 2)
+        elif key == "border":
+            step = rng.choice((-10, -5, 5, 10))
+            pre[key] = int(_clamp(int(pre.get(key) or 0) + step, 0, OCR_SEARCH_BORDERS[-1]))
+        elif key == "median3":
+            pre[key] = not bool(pre.get(key))
+        elif key in OCR_SEARCH_NUM_KEYS:
+            lo, hi = OCR_SEARCH_RANGES[key]
+            cur = float(eo.get(key) or (lo + hi) / 2)
+            eo[key] = round(_clamp(cur * (1 + rng.uniform(-strength, strength)), lo, hi), 2)
+        elif key == "canvas_size":
+            eo[key] = rng.choice(OCR_SEARCH_CANVAS)
+        elif key == "paragraph":
+            eo[key] = not bool(eo.get(key))
+        elif key == "allowlist":
+            eo[key] = rng.choice(OCR_SEARCH_ALLOWLISTS)
+        elif key == "passes":
+            prof[key] = copy.deepcopy(rng.choice(OCR_SEARCH_PASSES))
+        elif key == "engine":
+            prof[key] = "tesseract" if prof.get("engine") != "tesseract" else "easyocr"
+    pre["invert_auto"] = not bool(pre.get("invert"))
+    return prof
+
+
+def ocr_describe_profile(profile: dict) -> str:
+    """v1.48: короткая подпись профиля для таблицы результатов."""
+    prof = profile or {}
+    pre = prof.get("preprocess") or {}
+    eo = prof.get("easyocr") or {}
+
+    def f(v, d=0.0):
+        try:
+            return float(v)
+        except Exception:
+            return d
+
+    return (f"up{f(pre.get('upscale', 1.0), 1.0):g} c{f(pre.get('contrast', 1.0), 1.0):g} "
+            f"sh{f(pre.get('sharpness', 1.0), 1.0):g} b{int(f(pre.get('border', 0)))} "
+            f"lt{f(eo.get('link_threshold', 0.3), 0.3):g} tt{f(eo.get('text_threshold', 0.6), 0.6):g} "
+            f"mag{f(eo.get('mag_ratio', 1.5), 1.5):g} w{f(eo.get('width_ths', 0.5), 0.5):g} "
+            f"al={eo.get('allowlist', 'with_space')} "
+            f"par={int(bool(eo.get('paragraph')))} "
+            f"{'inv ' if pre.get('invert') else ''}"
+            f"eng={prof.get('engine', 'easyocr')}")
+
+
 OCR_LAB_VARIANTS_SPEC = [
     ("1. Текущий профиль", {}),
     ("2. allowlist без пробела (как было)", {"easyocr": {"allowlist": "no_space"}}),
@@ -10270,6 +10380,14 @@ class OcrLabWindow(tk.Toplevel):
         self._photo = None
         self._last_variants = {}
         self._results = []
+        # v1.48: параллельный авто-поиск
+        self._search_stop = None
+        self._search_q = None
+        self._search_res = None
+        self._img_cache = {}
+        self._best_iid = None
+        self._best_cand = None
+        self._search_t0 = 0.0
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build_ui()
@@ -10298,13 +10416,42 @@ class OcrLabWindow(tk.Toplevel):
             self._mk_btn(top, text, cmd, color).pack(side="left", padx=3)
 
         self.v_fast = tk.BooleanVar(value=True)
-        tk.Checkbutton(top, text="быстрая калибровка (5 вариантов)", variable=self.v_fast,
+        tk.Checkbutton(top, text="быстрый тест (5 вариантов)", variable=self.v_fast,
                        bg=C["panel"], fg=C["sub"], selectcolor=C["entry"],
                        activebackground=C["panel"], activeforeground=C["text"],
                        font=("Segoe UI", 8)).pack(side="left", padx=8)
         self.lbl_profile = tk.Label(top, text="", bg=C["panel"], fg=C["sub"],
                                     font=("Segoe UI", 8))
         self.lbl_profile.pack(side="right", padx=8)
+
+        # v1.48: настройки параллельного авто-поиска
+        srow = tk.Frame(self, bg=C["panel2"], pady=4, padx=8)
+        srow.pack(fill="x")
+        tk.Label(srow, text="Авто-поиск:", bg=C["panel2"], fg=C["accent"],
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 4))
+        self.v_threads = tk.StringVar(value="3")
+        self.v_target = tk.StringVar(value="99")
+        self.v_limit = tk.StringVar(value="0")
+        for text, var, width in (("потоков", self.v_threads, 3),
+                                 ("цель, %", self.v_target, 4),
+                                 ("лимит, шт", self.v_limit, 5)):
+            tk.Label(srow, text=text, bg=C["panel2"], fg=C["sub"],
+                     font=("Segoe UI", 8)).pack(side="left", padx=(8, 2))
+            ent = tk.Entry(srow, textvariable=var, width=width, bg=C["entry"],
+                           fg=C["text"], insertbackground=C["text"], relief="flat",
+                           font=("Segoe UI", 9), justify="center")
+            ent.pack(side="left")
+            self._bind_clipboard(ent)
+        self.btn_stop_search = tk.Button(
+            srow, text="⏹ Стоп", command=self._stop_search, bg=C["red"], fg=C["text"],
+            activebackground=C["sel"], activeforeground=C["text"], relief="flat", bd=0,
+            padx=10, pady=2, font=("Segoe UI", 9, "bold"), cursor="hand2")
+        self.btn_stop_search.pack(side="left", padx=(10, 4))
+        self.lbl_search = tk.Label(srow, text="", bg=C["panel2"], fg=C["sub"],
+                                   font=("Segoe UI", 8), anchor="w")
+        self.lbl_search.pack(side="left", padx=8)
+        tk.Label(srow, text="0 = без лимита · случайные + мутации",
+                 bg=C["panel2"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="right", padx=6)
 
         paned = tk.PanedWindow(self, orient="horizontal", bg=C["bg"], sashwidth=6, bd=0)
         paned.pack(fill="both", expand=True, padx=8, pady=(6, 2))
@@ -10440,6 +10587,7 @@ class OcrLabWindow(tk.Toplevel):
         self.tree.configure(yscrollcommand=tsb.set)
         tsb.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="x", expand=True)
+        self.tree.tag_configure("best", background="#1e3a2a", foreground=C["green"])
         self.tree.bind("<Double-1>", self._show_variant_text)
 
     # ── буфер обмена (v1.47.1) ───────────────────────────────────────────
@@ -10803,22 +10951,300 @@ class OcrLabWindow(tk.Toplevel):
                            quick=True, auto=False)
 
     def auto_calibrate(self):
-        items = [it for it in self.items if it.get("ref", "").strip()]
+        """v1.48: параллельный поиск лучшего способа распознавания.
+
+        Запускает пул потоков, которые тестируют случайные варианты и мутации
+        лучшего найденного профиля. Результаты появляются в таблице сразу,
+        лучший помечается ★. Поиск идёт, пока не нажата «⏹ Стоп», не достигнута
+        цель (по умолчанию 99 %) или не исчерпан лимит тестов (0 = без лимита).
+        """
+        if self._busy:
+            messagebox.showinfo("OCR-лаборатория", "Распознавание уже идёт.", parent=self)
+            return
+        self._save_current_ref()
+        items = [it for it in self.items if (it.get("ref") or "").strip()]
         if not items:
             messagebox.showinfo(
                 "OCR-лаборатория",
                 "Нет эталонов. Выберите картинку, вставьте справа точный текст — "
                 "и повторите для нескольких изображений.", parent=self)
             return
-        self._save_current_ref()
-        items = [it for it in self.items if it.get("ref", "").strip()]
-        if not messagebox.askyesno(
-                "Авто-калибровка",
-                f"Проверить варианты на {len(items)} изображениях с эталоном?\n"
-                f"Это может занять несколько минут.", parent=self):
+
+        def _num(var, default, cast=float):
+            try:
+                return cast(float(str(var.get()).replace(",", ".")))
+            except Exception:
+                return default
+
+        threads = max(1, min(8, int(_num(self.v_threads, 3))))
+        target = min(1.0, max(0.01, _num(self.v_target, 99.0) / 100.0))
+        limit = max(0, int(_num(self.v_limit, 0)))
+
+        # Поиск идёт по выборке (до 3 картинок) — так вариант проверяется
+        # быстро; победитель потом проверяется на остальных из выборки.
+        subset = (random.sample(items, 3) if len(items) > 3 else list(items))
+        base = self._profile_from_fields()
+
+        self._img_cache = {}
+        for it in subset:
+            try:
+                self._img_cache[it["path"]] = Path(it["path"]).read_bytes()
+            except Exception as e:
+                self._log(f"OCR-лаборатория: не прочитать {it['path']}: {e}")
+        subset = [it for it in subset if it["path"] in self._img_cache]
+        if not subset:
+            messagebox.showerror("OCR-лаборатория",
+                                 "Не удалось прочитать выбранные изображения.", parent=self)
             return
-        self._start_worker(items, self._variants(quick=bool(self.v_fast.get())),
-                           quick=True, auto=True)
+
+        self._busy = True
+        self._search_stop = threading.Event()
+        self._search_q = queue.Queue()
+        self._search_res = queue.Queue()
+        self._best_iid = None
+        self._best_cand = None
+        self._search_t0 = time.time()
+        self.tree.delete(*self.tree.get_children())
+        self._status(f"Авто-поиск: {threads} потоков · {len(subset)} изобр. · "
+                     f"цель {target * 100:.0f} % · лимит {limit or '∞'}")
+        self.lbl_search.configure(text="загрузка модели и первые тесты…")
+
+        for _ in range(threads):
+            threading.Thread(target=self._search_worker, daemon=True).start()
+        threading.Thread(target=self._search_controller,
+                         args=(subset, base, target, limit, threads), daemon=True).start()
+
+    def _stop_search(self):
+        st = getattr(self, "_search_stop", None)
+        if st is not None and not st.is_set():
+            st.set()
+            self._status("⏹ Останавливаю поиск — лучший найденный вариант будет сохранён…")
+
+    def _search_worker(self):
+        """Поток-исполнитель: забирает (вариант, картинка) и распознаёт."""
+        stop = self._search_stop
+        while not stop.is_set():
+            try:
+                task = self._search_q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if task is None or stop.is_set():
+                break
+            cid, prof, idx, data = task
+            t0 = time.time()
+            diag = {}
+            try:
+                text = _ocr_image_bytes(data, diag=diag, profile=prof)
+            except Exception as e:
+                text = ""
+                diag["error"] = str(e)
+            self._search_res.put((cid, idx, text, time.time() - t0, diag))
+
+    def _paint_row(self, cand, best=False):
+        """Перерисовать строку варианта (значения + подсветка лучшего)."""
+        try:
+            iid = cand.get("iid")
+            if iid is None or not self.tree.exists(iid):
+                return
+            name = f"#{cand.get('cid', 0) + 1} {cand['desc']}"
+            if best:
+                name += "  ★ ЛУЧШИЙ"
+            vals = (name, f"{cand.get('last_mean', 0.0) * 100:.1f} %",
+                    f"{cand.get('last_cer', 0.0) * 100:.1f} %",
+                    f"{cand.get('last_wer', 0.0) * 100:.1f} %",
+                    f"{cand.get('last_dt', 0.0):.1f}", cand.get("chars", 0))
+            self.tree.item(iid, values=vals, tags=("best",) if best else ())
+        except Exception:
+            pass
+
+    def _search_row(self, cid, cand, best=False, mean=None):
+        """Строка результата: появляется сразу после теста варианта."""
+        scores = cand.get("scores") or {}
+        cand["cid"] = cid
+        if mean is None:
+            mean = max(scores.values()) if scores else cand.get("last_mean", 0.0)
+        n = max(len(scores), 1)
+        cand["last_mean"] = mean
+        cand["last_cer"] = sum(cand["cer"].values()) / n if cand.get("cer") else 0.0
+        cand["last_wer"] = sum(cand["wer"].values()) / n if cand.get("wer") else 0.0
+        cand["last_dt"] = sum(cand["dt"].values()) if cand.get("dt") else 0.0
+        try:
+            iid = cand.get("iid")
+            if iid is None or not self.tree.exists(iid):
+                cand["iid"] = self.tree.insert("", "end", values=("",))
+            self._paint_row(cand, best)
+            if best:
+                prev = getattr(self, "_best_cand", None)
+                if prev is not None and prev is not cand:
+                    self._paint_row(prev, False)
+                self._best_cand = cand
+                self._best_iid = cand["iid"]
+                self.tree.see(cand["iid"])
+        except Exception:
+            pass
+
+    def _search_progress(self, checks, variants, best):
+        try:
+            elapsed = int(time.time() - getattr(self, "_search_t0", time.time()))
+            best_s = f"{best['mean'] * 100:.1f} %" if best else "—"
+            self.lbl_search.configure(
+                text=f"проверок: {checks} · вариантов: {variants} · лучший {best_s} · "
+                     f"цель {self.v_target.get()} % · {elapsed // 60:02d}:{elapsed % 60:02d}")
+        except Exception:
+            pass
+
+    def _search_controller(self, subset, base, target, limit, threads):
+        """Генератор вариантов и арбитр: ведёт поиск, помечает лучший, сохраняет итог."""
+        rng = random.Random()
+        stop = self._search_stop
+        search_idx = 0
+        total_imgs = len(subset)
+        seeds = [p for _n, p in ocr_lab_variants(base)]
+        seed_i = 0
+        cands = {}
+        inflight = 0
+        next_cid = 0
+        attempts = 0
+        checks = 0
+        best = None
+        best_search = -1.0
+        max_inflight = max(2, threads * 2)
+
+        def _make_profile():
+            nonlocal seed_i
+            if seed_i < len(seeds):
+                p = copy.deepcopy(seeds[seed_i])
+                seed_i += 1
+                return p
+            if best is not None and rng.random() < 0.55:
+                return ocr_mutate_profile(best["prof"], rng)
+            return ocr_random_profile(base, rng)
+
+        def _finalize(cid, cand):
+            nonlocal best, attempts
+            cand["done"] = True
+            attempts += 1
+            mean = sum(cand["scores"].values()) / max(len(cand["scores"]), 1)
+            is_best = best is None or mean > best["mean"] + 1e-9
+            if is_best:
+                best = {"mean": mean, "prof": cand["prof"],
+                        "desc": cand["desc"], "cid": cid}
+            self.after(0, lambda cid=cid, cand=cand, is_best=is_best, mean=mean:
+                       self._search_row(cid, cand, best=is_best, mean=mean))
+            return is_best, mean
+
+        try:
+            while not stop.is_set():
+                # ── пополняем очередь кандидатами ──
+                while inflight < max_inflight and (limit <= 0 or next_cid < limit):
+                    prof = _make_profile()
+                    desc = ocr_describe_profile(prof)
+                    prof["name"] = f"поиск #{next_cid + 1}: {desc}"
+                    cand = {"prof": prof, "desc": desc, "scores": {}, "cer": {},
+                            "wer": {}, "dt": {}, "chars": 0, "idx_left": {search_idx},
+                            "verified": False, "done": False, "iid": None}
+                    cands[next_cid] = cand
+                    self._search_q.put((next_cid, prof, search_idx,
+                                        self._img_cache[subset[search_idx]["path"]]))
+                    inflight += 1
+                    next_cid += 1
+
+                if inflight == 0:
+                    if limit > 0 and next_cid >= limit:
+                        break
+                    continue
+
+                try:
+                    cid, idx, text, dt, diag = self._search_res.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                inflight -= 1
+                cand = cands.get(cid)
+                if cand is None:
+                    continue
+                checks += 1
+
+                ref = (subset[idx].get("ref") or "").strip()
+                score = ocr_similarity(ref, text) if ref else 0.0
+                cer, wer = ocr_error_rates(ref, text) if ref else (0.0, 0.0)
+                cand["scores"][idx] = score
+                cand["cer"][idx] = cer
+                cand["wer"][idx] = wer
+                cand["dt"][idx] = dt
+                cand["chars"] = cand.get("chars", 0) + len(text or "")
+                cand["idx_left"].discard(idx)
+
+                # Сразу показываем результат теста на поисковой картинке
+                if not cand["verified"] and idx == search_idx:
+                    self.after(0, lambda cid=cid, cand=cand:
+                               self._search_row(cid, cand))
+                    # Проверяем на остальных картинках выборки, если результат
+                    # перспективный (или изредка — для исследования).
+                    threshold = best_search if best_search >= 0 else 0.0
+                    if score >= threshold - 0.05 or rng.random() < 0.10:
+                        best_search = max(best_search, score)
+                        rest = [i for i in range(total_imgs) if i != search_idx]
+                        cand["verified"] = True
+                        cand["idx_left"].update(rest)
+                        for i in rest:
+                            self._search_q.put((cid, cand["prof"], i,
+                                                self._img_cache[subset[i]["path"]]))
+                            inflight += 1
+                    elif total_imgs == 1:
+                        cand["verified"] = True
+
+                if cand["verified"] and not cand["idx_left"] and not cand["done"]:
+                    _is_best, mean = _finalize(cid, cand)
+                    self.after(0, lambda: self._search_progress(checks, next_cid, best))
+                    if mean >= target:
+                        stop.set()
+                        break
+                else:
+                    self.after(0, lambda: self._search_progress(checks, next_cid, best))
+        except Exception as e:
+            try:
+                self.after(0, lambda err=str(e): self._error(err))
+            except Exception:
+                pass
+        finally:
+            try:
+                self.after(0, lambda: self._search_finished(best, attempts, total_imgs))
+            except Exception:
+                pass
+
+    def _search_finished(self, best, attempts, images):
+        self._busy = False
+        if best is None:
+            self._status(f"Поиск завершён: {attempts} тестов, лучший вариант не найден")
+            return
+        try:
+            prof = copy.deepcopy(best["prof"])
+            prof["name"] = f"auto: {best['desc']}"
+            prof["calibration"] = {
+                "score": round(best["mean"], 4),
+                "images": images,
+                "attempts": attempts,
+                "updated": datetime.now().isoformat(timespec="seconds"),
+            }
+            path = save_ocr_profile(prof)
+            self._mirror_to_config(prof)
+            self._profile_to_fields(prof)
+            self.lbl_profile.configure(text=f"профиль: {prof['name']}")
+            self._status(f"★ Лучший вариант: {best['mean'] * 100:.1f} % · "
+                         f"{attempts} тестов · сохранён в {path.name}")
+            self._log(f"🧪 Авто-поиск OCR: лучший {best['mean'] * 100:.1f} % за {attempts} тестов "
+                      f"({best['desc']}) — сохранён в {path.name}")
+            if self.winfo_exists():
+                messagebox.showinfo(
+                    "Авто-поиск завершён",
+                    f"Лучший вариант: {best['mean'] * 100:.1f} %\n"
+                    f"Проверено вариантов: {attempts}\n\n{best['desc']}\n\n"
+                    f"Профиль сохранён в {path.name} и уже применяется парсером.\n"
+                    f"Вернуть заводские параметры — «↺ Профиль по умолчанию».",
+                    parent=self)
+        except Exception as e:
+            get_logger().debug(f"search finish: {e}")
+            self._status(f"Поиск завершён, но профиль не сохранён: {e}")
 
     def _start_worker(self, items, variants, quick=False, auto=False):
         if self._busy:
@@ -11037,6 +11463,8 @@ class OcrLabWindow(tk.Toplevel):
             get_logger().debug(f"ocr_profile → config.json: {e}")
 
     def _on_close(self):
+        if getattr(self, "_search_stop", None) is not None:
+            self._search_stop.set()
         self._save_current_ref()
         self._save_refs()
         try:
