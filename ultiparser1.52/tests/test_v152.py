@@ -1359,6 +1359,16 @@ class TestV152Speed(unittest.TestCase):
         self.assertAlmostEqual(rate.interval(), 1.5)
 
     # ── принадлежность серверу ───────────────────────────────
+    def test_server_allowed_keeps_unknown_owner(self):
+        """Регрессия: выбранный вручную раздел вне дерева сервера не блокируется."""
+        m = self.m
+        self.assertTrue(m.server_allowed("", ["https://f.ru/forums/a.1"]))
+        self.assertTrue(m.server_allowed("https://f.ru/forums/a.1",
+                                         ["https://f.ru/forums/a.1"]))
+        self.assertFalse(m.server_allowed("https://f.ru/forums/b.2",
+                                          ["https://f.ru/forums/a.1"]))
+        self.assertTrue(m.server_allowed("https://f.ru/forums/b.2", []))
+
     def test_url_under_prefix(self):
         m = self.m
         self.assertTrue(m.url_under_prefix("https://f.ru/forums/a.1/threads/x.3/",
@@ -1396,8 +1406,13 @@ class TestV152Speed(unittest.TestCase):
         )
         fake._node_server_url = types.MethodType(m.App._node_server_url, fake)
 
+        free = types.SimpleNamespace(url="https://f.ru/forums/obshchie-pravila.9/",
+                                     title="Общие правила", _tree_iid="free")
+        fake._checks["free"] = Var()
+        fake._nmap["free"] = free
+
         selected = m.App._selected_nodes_for_stage2(fake, [a])
-        self.assertEqual([n.title for n in selected], ["A sub"])
+        self.assertEqual(sorted(n.title for n in selected), ["A sub", "Общие правила"])
 
     def test_stage2_source_has_scanner_guard(self):
         self.assertIn("сервер не выбран для обработки", SRC)
@@ -1409,6 +1424,14 @@ class TestV152AdaptiveSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.m = _load_parser()
+
+    def test_scanner_log_takes_one_argument(self):
+        """Регрессия: Scanner.log — колбэк с одним аргументом, уровень не передаём."""
+        import re
+        for line in SRC.splitlines():
+            if "self.log(" in line:
+                self.assertIsNone(
+                    re.search(r',\s*["\'](warn|info|ok|err|debug)["\']', line), line)
 
     def test_adaptive_has_no_hardcoded_multipliers(self):
         self.assertNotIn("×3", SRC)

@@ -3808,14 +3808,12 @@ class Scanner:
             if self.abort.is_set():
                 return
             indent = "  " * depth
-            # v1.52: жёсткая страховка — в невыбранный сервер не заходим.
-            if allowed_prefixes:
-                _own = owner_server_url(node.url, server_prefixes or allowed_prefixes)
-                _allowed = any(url_under_prefix(node.url, p) for p in allowed_prefixes)
-                if not _allowed and not (_own == "" and not server_prefixes):
-                    self.log(f"{indent}⏭ Пропуск «{node.title}»: сервер не выбран для обработки",
-                             "warn")
-                    return
+            # v1.52: в известный ЧУЖОЙ сервер не заходим. Неизвестный
+            # владелец разрешён — значит, узел выбран вручную.
+            _owner_url = _owner or owner_server_url(node.url, server_prefixes or [])
+            if not server_allowed(_owner_url, allowed_prefixes):
+                self.log(f"{indent}⏭ Пропуск «{node.title}»: сервер не выбран для обработки")
+                return
             # v1.52: пауза между разделами (окно «⏱ Скорость»)
             _td = random.uniform(SPEED["topic_min"], SPEED["topic_max"])
             if _td > 0:
@@ -3864,8 +3862,8 @@ class Scanner:
                 # v1.52: подраздел другого сервера не добавляем и не сканируем.
                 if allowed_prefixes:
                     _sf_own = owner_server_url(sf_url, server_prefixes or [])
-                    if _sf_own and _sf_own not in allowed_prefixes:
-                        self.log(f"    ⏭ Подраздел «{sf_title}»: другой сервер — пропуск", "warn")
+                    if not server_allowed(_sf_own, allowed_prefixes):
+                        self.log(f"    ⏭ Подраздел «{sf_title}»: другой сервер — пропуск")
                         continue
                 if not self._try_visit(sf_url):
                     continue
@@ -5995,6 +5993,21 @@ def url_under_prefix(url: str, prefix: str) -> bool:
     if not u or not p:
         return False
     return u == p or u.startswith(p + "/") or u.startswith(p + "?") or u.startswith(p + "#")
+
+
+def server_allowed(owner_url: str, allowed_prefixes) -> bool:
+    """v1.52: можно ли обрабатывать узел с таким сервером-владельцем.
+
+    Пустой владелец (узел вне серверов или владелец не определён) —
+    разрешаем: такой узел выбран вручную. Запрещаем только известный
+    ЧУЖОЙ сервер.
+    """
+    if not allowed_prefixes:
+        return True
+    if not owner_url:
+        return True
+    own = norm_url(owner_url).rstrip("/")
+    return any(own == norm_url(p).rstrip("/") for p in allowed_prefixes)
 
 
 def owner_server_url(url: str, server_urls) -> str:
@@ -14600,6 +14613,7 @@ class App(tk.Tk):
             return own in selected_server_iids
 
         chosen_urls = [norm_url(n.url or "").rstrip("/") for n in selected_servers]
+        owners = owner_server_map(self._server_root_nodes())
 
         seen = set()
         selected = []
@@ -14615,9 +14629,10 @@ class App(tk.Tk):
             if self._is_anchor_node(node):
                 continue
 
-            # v1.52: главный фильтр — по серверу-владельцу, а не по iid.
-            owner = self._node_server_url(node)
-            if owner and owner not in chosen_urls:
+            # v1.52: главный фильтр — сервер-владелец по дереву (owner_map),
+            # затем по URL/дереву. Неизвестный владелец разрешён.
+            owner = owners.get(id(node)) or self._node_server_url(node)
+            if not server_allowed(owner, chosen_urls):
                 continue
 
             if not allowed_iid(iid):
@@ -14676,23 +14691,22 @@ class App(tk.Tk):
             return None
 
         chosen_urls = [norm_url(n.url or "").rstrip("/") for n in selected_servers]
+        owners = owner_server_map(self._server_root_nodes())
 
         result = []
 
         for node in nodes:
-            own_url = self._node_server_url(node)
-            if own_url:
-                if own_url in chosen_urls:
-                    result.append(node)
+            own = owners.get(id(node)) or self._node_server_url(node)
+            if not server_allowed(own, chosen_urls):
                 continue
 
             iid = getattr(node, "_tree_iid", None)
-            if not iid:
+            if own or not iid:
                 result.append(node)
                 continue
 
-            own = owner_server_iid(iid)
-            if own is None or own in selected_server_iids:
+            owner = owner_server_iid(iid)
+            if owner is None or owner in selected_server_iids:
                 result.append(node)
 
         return result
