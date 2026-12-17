@@ -1441,5 +1441,77 @@ class TestV152AdaptiveSource(unittest.TestCase):
         self.assertIn("def report(self, ok: bool)", SRC)
 
 
+
+class TestV152ForumPagination(unittest.TestCase):
+    """v1.52: раздел не должен ходить по кругу на последней странице."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def _html(self, num, total=3, next_href=None):
+        links = "".join(
+            (f'<span class="pageNav-page"><a href="https://f.ru/forums/sect.1/page-{n}">{n}</a></span>'
+             if n > 1 else
+             '<span class="pageNav-page"><a href="https://f.ru/forums/sect.1">1</a></span>')
+            for n in range(1, total + 1))
+        nxt = (f'<a class="pageNav-jump--next" href="{next_href}">Дальше</a>'
+               if next_href else "")
+        tpl = '<div data-page-url="https://f.ru/forums/sect.1/page-%page%"></div>'
+        return f'<html><nav class="pageNav">{links}{nxt}</nav>{tpl}</html>'
+
+    def _next(self, num, total=3, next_href=None, url=None):
+        soup = self.m.BeautifulSoup(self._html(num, total, next_href), self.m.BS_PARSER)
+        url = url or (f"https://f.ru/forums/sect.1/page-{num}" if num > 1
+                      else "https://f.ru/forums/sect.1")
+        return self.m.next_page_url(soup, url)
+
+    def test_last_page_has_no_next(self):
+        self.assertIsNone(self._next(3, url="https://f.ru/forums/sect.1/page-3"))
+
+    def test_first_page_goes_to_second(self):
+        nxt = self._next(1)
+        self.assertTrue(nxt and nxt.endswith("/page-2"), nxt)
+
+    def test_middle_page_goes_forward(self):
+        nxt = self._next(2, url="https://f.ru/forums/sect.1/page-2")
+        self.assertTrue(nxt and nxt.endswith("/page-3"), nxt)
+
+    def test_scanner_pagination_stops_on_last_page(self):
+        m = self.m
+        old = dict(m.SPEED)
+        m.apply_speed_raw({**old, "page_min": 0, "page_max": 0})
+        pages = {
+            "https://f.ru/forums/sect.1": self._html(
+                1, next_href="https://f.ru/forums/sect.1/page-2"),
+            "https://f.ru/forums/sect.1/page-2": self._html(
+                2, next_href="https://f.ru/forums/sect.1/page-3"),
+            "https://f.ru/forums/sect.1/page-3": self._html(3),
+        }
+        calls = []
+
+        class FakeHttp:
+            def get(self, url, **kw):
+                calls.append(url)
+                return pages.get(url)
+
+        try:
+            sc = m.Scanner.__new__(m.Scanner)
+            sc.http = FakeHttp()
+            sc.emitter = None
+            sc.emitter_parent = None
+            sc.abort = types.SimpleNamespace(is_set=lambda: False)
+            sc.log = lambda s: None
+            soup = m.BeautifulSoup(pages["https://f.ru/forums/sect.1"], m.BS_PARSER)
+            m.Scanner._collect_thread_titles(
+                sc, soup, "https://f.ru", "https://f.ru/forums/sect.1")
+        finally:
+            m.apply_speed_raw(old)
+
+        # первая страница уже передана готовой — догружаются только 2 и 3
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[-1], "https://f.ru/forums/sect.1/page-3")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

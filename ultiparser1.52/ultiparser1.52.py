@@ -2446,18 +2446,22 @@ def thread_total_pages(soup: BeautifulSoup) -> int:
     return max(pages) if pages else 0
 
 
-def next_page_url(soup: BeautifulSoup, base: str):
-    """v1.45: Следующая страница темы с несколькими fallback-ами.
+def next_page_url(soup: BeautifulSoup, current_url: str):
+    """v1.52: Следующая страница (темы или раздела) с fallback-ами.
 
     1. a.pageNav-jump--next / a[rel=next]  — штатный XenForo;
-    2. максимальный номер из nav.pageNav  — если кнопки «Вперёд» нет;
-    3. data-page-url + max из js-pageJumpPage — если разметка нестандартная.
-    Возвращает None, если следующей страницы нет.
+    2. минимальный номер из nav.pageNav, который больше текущего;
+    3. data-page-url + шаблон %page% — если разметка нестандартная.
+
+    ВАЖНО: `current_url` — это URL ТЕКУЩЕЙ страницы, а не корень раздела.
+    Раньше сюда передавали корень, «текущей» всегда считалась страница 1,
+    и на последней странице fallback снова выбирал страницу 2 —
+    получался цикл 1→3→1. Возвращает None, если следующей страницы нет.
     """
     if soup is None:
         return None
 
-    current = _page_number_of(base)
+    current = _page_number_of(current_url)
     total = thread_total_pages(soup)
 
     def _valid(nxt: str) -> bool:
@@ -2476,7 +2480,7 @@ def next_page_url(soup: BeautifulSoup, base: str):
     for sel in ("a.pageNav-jump--next", 'a[rel="next"]'):
         t = soup.select_one(sel)
         if t and t.get("href"):
-            nxt = urljoin(base, t["href"])
+            nxt = urljoin(current_url, t["href"])
             if _valid(nxt):
                 return nxt
 
@@ -2486,8 +2490,9 @@ def next_page_url(soup: BeautifulSoup, base: str):
         href = (a.get("href") or "").strip()
         if not href or "page-" not in href:
             continue
-        full = urljoin(base, href)
-        if "/threads/" not in full.lower():
+        full = urljoin(current_url, href)
+        # v1.52: подходит и тема (/threads/), и раздел (/forums/).
+        if urlparse(full).netloc != urlparse(current_url).netloc:
             continue
         n = _page_number_of(full)
         if _valid(full):
@@ -2502,7 +2507,7 @@ def next_page_url(soup: BeautifulSoup, base: str):
         if "%page%" not in tpl:
             continue
         if total > current:
-            nxt = urljoin(base, tpl.replace("%page%", str(current + 1)))
+            nxt = urljoin(current_url, tpl.replace("%page%", str(current + 1)))
             if _valid(nxt):
                 return nxt
 
@@ -2512,13 +2517,18 @@ def next_page_url(soup: BeautifulSoup, base: str):
 def collect_threads(http: HttpClient, forum_url: str, max_pages: int = 10000):
     base = base_of(forum_url)
     threads, url, page = [], forum_url, 1
+    visited = {norm_url(forum_url)}
     while url and page <= max_pages:
         html = http.get(url)
         if not html:
             break
         soup = BeautifulSoup(html, BS_PARSER)
         threads += extract_threads(soup, base)
-        url = next_page_url(soup, url)
+        nxt = next_page_url(soup, url)
+        if not nxt or norm_url(nxt) in visited:
+            break
+        visited.add(norm_url(nxt))
+        url = nxt
         page += 1
     seen, uniq = set(), []
     for t in threads:
@@ -4034,6 +4044,7 @@ class Scanner:
                                emitter=None, parent_id=None) -> list:
         threads = []
         seen = set()
+        visited = {norm_url(forum_url)}
         cur_soup = soup
         url = forum_url
         page = 1
@@ -4052,9 +4063,13 @@ class Scanner:
                     threads.append(t)
             if em and s_page:
                 em.step_state(s_page, "done", f"{len(page_threads)} {plural(len(page_threads), 'тема', 'темы', 'тем')}")
-            next_url = next_page_url(cur_soup, base)
-            if not next_url or next_url == url:
+            # v1.52: передаём URL ТЕКУЩЕЙ страницы (был корень раздела —
+            # из-за этого на последней странице цикл возвращался на 1-ю).
+            next_url = next_page_url(cur_soup, url)
+            key_next = norm_url(next_url or "")
+            if not next_url or next_url == url or key_next in visited:
                 break
+            visited.add(key_next)
             url = next_url
             page += 1
             # v1.52: пауза между страницами — из окна «⏱ Скорость».
