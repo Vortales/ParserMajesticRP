@@ -471,14 +471,13 @@ class TestV146RequestDelay(unittest.TestCase):
         self.assertEqual((a, b), (self.m.PAGE_DELAY_MIN, self.m.PAGE_DELAY_MAX))
 
     def test_ui_and_config(self):
-        self.assertIn('self.v_delay_min = tk.StringVar', SRC)
-        self.assertIn('"request_delay_min"', SRC)
-        self.assertIn("apply_request_delays(_dmin, _dmax)", SRC)
-        # браузерный и быстрый путь используют настраиваемые значения
+        # v1.52: скорость задаётся в отдельном окне и хранится в config["speed"]
+        self.assertIn('"speed": dict(cfg)', SRC)
+        self.assertIn("class SpeedWindow", SRC)
+        self.assertIn("def _show_speed_window", SRC)
+        self.assertIn("apply_speed_raw", SRC)
         self.assertIn("random.uniform(self.page_delay_min, self.page_delay_max)", SRC)
         self.assertIn("random.uniform(self.fast_delay_min, self.fast_delay_max)", SRC)
-        # пауза между темами — тоже из настроек
-        self.assertIn('getattr(self.app.http, "page_delay_min"', SRC)
 
 
 class TestV145PaginationLoop(unittest.TestCase):
@@ -1290,9 +1289,133 @@ class TestV147OcrLab(unittest.TestCase):
         self.assertIn("применять лучший сразу", SRC)
         self.assertIn("_apply_live_best", SRC)
         self.assertIn("ocr_similarity", SRC)
-        # пауза — общая для Этапов 2 и 3
-        self.assertIn("Пауза перед запросом (Этап 2/3)", SRC)
+        # v1.52: единое окно скорости + пауза между разделами
+        self.assertIn("⏱ Скорость", SRC)
+        self.assertIn('SPEED["topic_min"]', SRC)
         self.assertIn("self._apply_delay_settings(save=True, log=False)", SRC)
+        # «Тихий режим» ×3 и потолок ×4 удалены
+        self.assertNotIn("stealth_mult", SRC)
+        self.assertNotIn("FAST_BACKOFF_MAX_MULT", SRC)
+
+
+
+class TestV152Speed(unittest.TestCase):
+    """v1.52: окно скорости, адаптивный темп и защита выбранных серверов."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def setUp(self):
+        self._saved = dict(self.m.SPEED)
+
+    def tearDown(self):
+        self.m.apply_speed_raw(self._saved)
+
+    # ── настройки скорости ───────────────────────────────────
+    def test_normalize_clamps_and_swaps(self):
+        cfg = self.m.normalize_speed({
+            "request_min": 5, "request_max": 1,
+            "page_min": 10, "page_max": 2,
+            "topic_min": -3, "topic_max": 4,
+            "adaptive_step": 9, "adaptive_backoff": -1,
+            "adaptive_ok_run": 0,
+        })
+        self.assertEqual((cfg["request_min"], cfg["request_max"]), (1.0, 5.0))
+        self.assertEqual((cfg["page_min"], cfg["page_max"]), (2.0, 10.0))
+        self.assertEqual((cfg["topic_min"], cfg["topic_max"]), (0.0, 4.0))
+        self.assertLessEqual(cfg["adaptive_step"], 0.5)
+        self.assertGreaterEqual(cfg["adaptive_backoff"], 0.01)
+        self.assertEqual(cfg["adaptive_ok_run"], 1)
+
+    def test_apply_speed_raw_updates_global(self):
+        self.m.apply_speed_raw({"request_min": 2, "request_max": 3,
+                                "page_min": 4, "page_max": 5,
+                                "topic_min": 6, "topic_max": 7})
+        self.assertEqual(self.m.SPEED["request_min"], 2.0)
+        self.assertEqual(self.m.SPEED["topic_max"], 7.0)
+
+    def test_limiter_accelerates_and_backs_off(self):
+        self.m.apply_speed_raw({"request_min": 1.0, "request_max": 4.0,
+                                "adaptive": True, "adaptive_step": 0.1,
+                                "adaptive_backoff": 0.2, "adaptive_ok_run": 2})
+        rate = self.m._RateLimiter()
+        self.assertAlmostEqual(rate.interval(), 4.0)   # старт — осторожный
+        rate.report(True)
+        rate.report(True)                              # серия успехов → быстрее
+        fast = rate.interval()
+        self.assertLess(fast, 4.0)
+        rate.report(False)                             # блокировка → откат
+        self.assertGreater(rate.interval(), fast)
+        self.assertLessEqual(rate.interval(), 4.0)
+
+    def test_limiter_manual_mode_keeps_min(self):
+        self.m.apply_speed_raw({"request_min": 1.5, "request_max": 3.0,
+                                "adaptive": False})
+        rate = self.m._RateLimiter()
+        self.assertAlmostEqual(rate.interval(), 1.5)
+        for _ in range(20):
+            rate.report(True)
+        self.assertAlmostEqual(rate.interval(), 1.5)
+
+    # ── принадлежность серверу ───────────────────────────────
+    def test_url_under_prefix(self):
+        m = self.m
+        self.assertTrue(m.url_under_prefix("https://f.ru/forums/a.1/threads/x.3/",
+                                           "https://f.ru/forums/a.1"))
+        self.assertFalse(m.url_under_prefix("https://f.ru/forums/b.2/",
+                                            "https://f.ru/forums/a.1"))
+        self.assertEqual(
+            m.owner_server_url("https://f.ru/forums/a.1b.2/x",
+                               ["https://f.ru/forums/a.1", "https://f.ru/forums/a.1b.2"]),
+            "https://f.ru/forums/a.1b.2")
+
+    def test_stage2_skips_nodes_of_unselected_server(self):
+        m = self.m
+        a = types.SimpleNamespace(url="https://f.ru/forums/a.1/", title="A", _tree_iid=None)
+        b = types.SimpleNamespace(url="https://f.ru/forums/b.2/", title="B", _tree_iid=None)
+        a_child = types.SimpleNamespace(url="https://f.ru/forums/a.1/sub.3/",
+                                        title="A sub", _tree_iid="a-sub")
+        b_child = types.SimpleNamespace(url="https://f.ru/forums/b.2/sub.4/",
+                                        title="B sub", _tree_iid="b-sub")
+
+        class Var:
+            def get(self):
+                return True
+
+        class Tree:
+            def parent(self, _iid):
+                return ""
+
+        fake = types.SimpleNamespace(
+            _checks={"a-sub": Var(), "b-sub": Var()},
+            _nmap={"a-sub": a_child, "b-sub": b_child},
+            tree=Tree(),
+            _server_root_nodes=lambda: [a, b],
+            _is_anchor_node=lambda node: False,
+        )
+        fake._node_server_url = types.MethodType(m.App._node_server_url, fake)
+
+        selected = m.App._selected_nodes_for_stage2(fake, [a])
+        self.assertEqual([n.title for n in selected], ["A sub"])
+
+    def test_stage2_source_has_scanner_guard(self):
+        self.assertIn("сервер не выбран для обработки", SRC)
+        self.assertIn("allowed_prefixes", SRC)
+        self.assertIn("другой сервер — пропуск", SRC)
+
+
+class TestV152AdaptiveSource(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def test_adaptive_has_no_hardcoded_multipliers(self):
+        self.assertNotIn("×3", SRC)
+        self.assertNotIn("×4", SRC)
+        self.assertNotIn("Тихий режим", SRC)
+        self.assertIn("adaptive_backoff", SRC)
+        self.assertIn("def report(self, ok: bool)", SRC)
 
 
 if __name__ == "__main__":

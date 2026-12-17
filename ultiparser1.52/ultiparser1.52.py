@@ -177,7 +177,60 @@ FAST_BLOCK_THRESHOLD = 3      # блокировок подряд → време
 FAST_BROWSER_ONLY_BASE = 300.0    # стартовое окно «только браузер», сек
 FAST_BROWSER_ONLY_MAX = 1800.0    # потолок адаптивного окна, сек
 FAST_MIN_INTERVAL = 1.2       # базовый минимальный интервал между запросами, сек
-FAST_BACKOFF_MAX_MULT = 4.0   # потолок адаптивного замедления (x к интервалу)
+# ── v1.52: единые настройки скорости (окно «⏱ Скорость») ────────────────
+SPEED_DEFAULTS = {
+    "request_min": 1.2, "request_max": 2.8,   # пауза перед каждым запросом, сек
+    "page_min": 1.2, "page_max": 2.8,         # пауза между страницами раздела
+    "topic_min": 0.0, "topic_max": 0.0,       # пауза между разделами в Этапе 2
+    "adaptive": True,                         # искать максимальный безопасный темп
+    "adaptive_step": 0.05,                    # ускорение за серию успехов (доля)
+    "adaptive_backoff": 0.15,                 # откат при блокировке (доля)
+    "adaptive_ok_run": 10,                    # успехов подряд до ускорения
+}
+SPEED = dict(SPEED_DEFAULTS)
+
+
+def normalize_speed(raw: dict) -> dict:
+    """Приводит настройки скорости к безопасным диапазонам."""
+    out = dict(SPEED_DEFAULTS)
+    raw = raw if isinstance(raw, dict) else {}
+
+    def num(key, lo, hi):
+        try:
+            v = float(raw.get(key, out[key]))
+        except (TypeError, ValueError):
+            v = out[key]
+        v = max(lo, min(hi, v))
+        return round(v, 2)
+
+    out["request_min"] = num("request_min", 0.2, 60.0)
+    out["request_max"] = num("request_max", 0.2, 180.0)
+    if out["request_max"] < out["request_min"]:
+        out["request_min"], out["request_max"] = out["request_max"], out["request_min"]
+    out["page_min"] = num("page_min", 0.0, 180.0)
+    out["page_max"] = num("page_max", 0.0, 180.0)
+    if out["page_max"] < out["page_min"]:
+        out["page_min"], out["page_max"] = out["page_max"], out["page_min"]
+    out["topic_min"] = num("topic_min", 0.0, 180.0)
+    out["topic_max"] = num("topic_max", 0.0, 180.0)
+    if out["topic_max"] < out["topic_min"]:
+        out["topic_min"], out["topic_max"] = out["topic_max"], out["topic_min"]
+    out["adaptive"] = bool(raw.get("adaptive", out["adaptive"]))
+    out["adaptive_step"] = num("adaptive_step", 0.01, 0.5)
+    out["adaptive_backoff"] = num("adaptive_backoff", 0.01, 1.0)
+    try:
+        out["adaptive_ok_run"] = int(max(1, min(200, int(raw.get("adaptive_ok_run",
+                                                                  out["adaptive_ok_run"])))))
+    except (TypeError, ValueError):
+        out["adaptive_ok_run"] = SPEED_DEFAULTS["adaptive_ok_run"]
+    return out
+
+
+def apply_speed_raw(raw: dict) -> dict:
+    """Обновляет глобальные SPEED (их читают HTTP-клиент и сканер)."""
+    SPEED.clear()
+    SPEED.update(normalize_speed(raw))
+    return dict(SPEED)
 BREAK_STREAK_TRIGGER = 2      # v1.21: блок-сигналов подряд → общая пауза всех потоков
 BREAK_LEVELS = (60.0, 120.0, 300.0, 600.0)  # v1.21: эскалация общих пауз, сек
 BREAK_RESET_SUCCESSES = 15    # v1.21: чистых хитов подряд → сброс эскалации
@@ -1036,38 +1089,73 @@ class Browser:
 BROWSER_FALLBACK_THRESHOLD = 3   # после стольких блокировок подряд — сразу браузер, без повторных попыток requests
 
 class _RateLimiter:
-    """Глобальный ограничитель темпа запросов (v1.16).
+    """Глобальный ограничитель темпа запросов.
 
-    Гарантирует минимальный интервал между ЛЮБЫМИ двумя запросами быстрым путём,
-    независимо от числа потоков. При блокировках временно увеличивает интервал
-    (backoff), при успехах — плавно возвращается к базовому.
+    Пауза берётся из окна «⏱ Скорость». Адаптивный режим плавно уменьшает
+    её, пока форум отвечает без блокировок, и слегка откатывает при
+    блокировке — так находится максимальный безопасный темп. Ручной режим
+    держит ровно заданный минимум.
     """
 
-    def __init__(self, base_interval: float):
-        self._base = max(0.2, float(base_interval))
-        self._mult = 1.0
-        self.pace_mult = 1.0  # v1.21: «Тихий режим» ставит 3.0
+    def __init__(self):
+        self._min = float(SPEED["request_min"])
+        self._max = max(self._min, float(SPEED["request_max"]))
+        self._adaptive = bool(SPEED["adaptive"])
+        self._step = float(SPEED["adaptive_step"])
+        self._backoff = float(SPEED["adaptive_backoff"])
+        self._ok_run_need = int(SPEED["adaptive_ok_run"])
+        # Адаптив стартует с самой осторожной паузы и постепенно ускоряется.
+        self._interval = self._max if self._adaptive else self._min
+        self._ok_run = 0
         self._next_allowed = 0.0
         self._lock = threading.Lock()
+        self.last_block_at = 0.0
+
+    def configure(self):
+        """Перечитать SPEED (после «Применить» в окне скорости)."""
+        with self._lock:
+            self._min = float(SPEED["request_min"])
+            self._max = max(self._min, float(SPEED["request_max"]))
+            self._adaptive = bool(SPEED["adaptive"])
+            self._step = float(SPEED["adaptive_step"])
+            self._backoff = float(SPEED["adaptive_backoff"])
+            self._ok_run_need = int(SPEED["adaptive_ok_run"])
+            self._interval = self._max if self._adaptive else self._min
+            self._ok_run = 0
+
+    def interval(self) -> float:
+        return self._interval
+
+    def multiplier(self) -> float:
+        """Во сколько раз текущая пауза больше минимума — для окна."""
+        return (self._interval / self._min) if self._min else 1.0
 
     def wait(self):
         with self._lock:
             now = time.monotonic()
             delay = self._next_allowed - now
-            sleep_for = delay if delay > 0 else 0.0
-            # Резервируем слот СРАЗУ (под локом), чтобы параллельные потоки
-            # выстраивались в очередь, а не шли пачкой после одного ожидания.
-            interval = self._base * self._mult * self.pace_mult + random.uniform(0.0, 0.6)
+            jitter = random.uniform(0.0, max(0.0, min(0.5, self._max - self._min)))
+            interval = min(self._max, self._interval + jitter)
             self._next_allowed = max(now, self._next_allowed) + interval
-        if sleep_for > 0:
-            time.sleep(sleep_for)
+        if delay > 0:
+            time.sleep(delay)
 
     def report(self, ok: bool):
+        """Успех → ускоряемся; блокировка → слегка откатываемся."""
+        if not self._adaptive:
+            return
         with self._lock:
             if ok:
-                self._mult = max(1.0, self._mult * 0.9)
+                self._ok_run += 1
+                if self._ok_run >= self._ok_run_need:
+                    self._ok_run = 0
+                    self._interval = max(self._min,
+                                         self._interval * (1.0 - self._step))
             else:
-                self._mult = min(FAST_BACKOFF_MAX_MULT, self._mult * 1.5 + 0.5)
+                self._ok_run = 0
+                self._interval = min(self._max,
+                                     self._interval * (1.0 + self._backoff))
+                self.last_block_at = time.monotonic()
 
 
 def _is_login_url(url: str) -> bool:
@@ -1132,7 +1220,6 @@ class HttpClient:
         self._break_streak = 0
         self._break_ok_run = 0
         self.abort_event = None      # threading.Event «Стоп» от приложения
-        self.stealth_mult = 1.0      # «Тихий режим» ставит 3.0
         # v1.46.1: настраиваемая пауза перед запросом к форуму.
         # Именно она даёт «промежуток» между страницами/темами.
         self.page_delay_min = PAGE_DELAY_MIN
@@ -1141,7 +1228,7 @@ class HttpClient:
         self.fast_delay_max = FAST_DELAY_MAX
         self.fast_enabled = FAST_PATH_ENABLED_DEFAULT
         self._tls = threading.local()
-        self._rate = _RateLimiter(FAST_MIN_INTERVAL)
+        self._rate = _RateLimiter()
         self._block_count = 0
         self._block_lock = threading.Lock()
         self._cooldown_until = 0.0
@@ -1183,9 +1270,22 @@ class HttpClient:
         if b < a:
             a, b = b, a
         self.page_delay_min, self.page_delay_max = a, b
-        self.fast_delay_min = round(max(0.0, a * 0.4), 1)
-        self.fast_delay_max = round(max(0.0, b * 0.4), 1)
+        self.fast_delay_min = round(max(0.0, a * 0.4), 2)
+        self.fast_delay_max = round(max(0.0, b * 0.4), 2)
         return a, b
+
+    def apply_speed(self, cfg=None):
+        """v1.52: паузы и рейт-лимитер из окна «⏱ Скорость»."""
+        cfg = cfg or SPEED
+        self.page_delay_min = float(cfg["request_min"])
+        self.page_delay_max = max(self.page_delay_min, float(cfg["request_max"]))
+        self.fast_delay_min = round(self.page_delay_min * 0.4, 2)
+        self.fast_delay_max = round(self.page_delay_max * 0.4, 2)
+        try:
+            self._rate.configure()
+        except Exception:
+            pass
+        return self.page_delay_min, self.page_delay_max
 
     def set_cookies(self, cookies):
         with self._lock:
@@ -1507,7 +1607,7 @@ class HttpClient:
             if attempt >= max_attempts:
                 break
             self._rate.wait()
-            _fd = random.uniform(self.fast_delay_min, self.fast_delay_max) * self.stealth_mult
+            _fd = random.uniform(self.fast_delay_min, self.fast_delay_max)
             get_logger().debug(f"fast: пауза {_fd:.1f}с перед запросом")
             time.sleep(_fd)
             t0 = time.monotonic()
@@ -1797,7 +1897,7 @@ class HttpClient:
             time.sleep(min(wait_cooldown, 30.0))
 
         # v1.46.1: пауза настраивается (см. apply_request_delays)
-        _pd = random.uniform(self.page_delay_min, self.page_delay_max) * self.stealth_mult
+        _pd = random.uniform(self.page_delay_min, self.page_delay_max)
         get_logger().info(f"[HTTP] [PAUSE] {_pd:.1f}с перед запросом: {url}")
         time.sleep(_pd)
 
@@ -3685,7 +3785,8 @@ class Scanner:
     #  ЭТАП 2: DFS вглубь выбранных разделов
     # ──────────────────────────────────────────────
 
-    def scan_deep(self, selected_nodes: list, owner_map=None, azb_map=None) -> None:
+    def scan_deep(self, selected_nodes: list, owner_map=None, azb_map=None,
+                  allowed_prefixes=None, server_prefixes=None) -> None:
         self.log("")
         self.log("=" * 60)
         self.log(f"🔍 ЭТАП 2: Глубокое сканирование {len(selected_nodes)} {plural(len(selected_nodes), 'раздел', 'раздела', 'разделов')}")
@@ -3707,6 +3808,22 @@ class Scanner:
             if self.abort.is_set():
                 return
             indent = "  " * depth
+            # v1.52: жёсткая страховка — в невыбранный сервер не заходим.
+            if allowed_prefixes:
+                _own = owner_server_url(node.url, server_prefixes or allowed_prefixes)
+                _allowed = any(url_under_prefix(node.url, p) for p in allowed_prefixes)
+                if not _allowed and not (_own == "" and not server_prefixes):
+                    self.log(f"{indent}⏭ Пропуск «{node.title}»: сервер не выбран для обработки",
+                             "warn")
+                    return
+            # v1.52: пауза между разделами (окно «⏱ Скорость»)
+            _td = random.uniform(SPEED["topic_min"], SPEED["topic_max"])
+            if _td > 0:
+                _end = time.monotonic() + _td
+                while time.monotonic() < _end:
+                    if self.abort.is_set():
+                        return
+                    time.sleep(min(0.2, max(0.0, _end - time.monotonic())))
             icons = ["📁", "📂", "📋", "📄"]
             icon = icons[min(depth, len(icons) - 1)]
             self.log(f"{indent}{icon} {node.title}")
@@ -3744,6 +3861,12 @@ class Scanner:
                 if key in existing:
                     existing[key].title = sf_title
                     continue
+                # v1.52: подраздел другого сервера не добавляем и не сканируем.
+                if allowed_prefixes:
+                    _sf_own = owner_server_url(sf_url, server_prefixes or [])
+                    if _sf_own and _sf_own not in allowed_prefixes:
+                        self.log(f"    ⏭ Подраздел «{sf_title}»: другой сервер — пропуск", "warn")
+                        continue
                 if not self._try_visit(sf_url):
                     continue
                 child = Node(sf_url, sf_title)
@@ -3936,10 +4059,8 @@ class Scanner:
                 break
             url = next_url
             page += 1
-            if self.http.fast_enabled:
-                time.sleep(random.uniform(FAST_DELAY_MIN, FAST_DELAY_MAX) * self.http.stealth_mult)
-            else:
-                time.sleep(random.uniform(PAGE_DELAY_MIN, PAGE_DELAY_MAX) * self.http.stealth_mult)
+            # v1.52: пауза между страницами — из окна «⏱ Скорость».
+            time.sleep(random.uniform(SPEED["page_min"], SPEED["page_max"]))
             html = self.http.get(url, emitter=em, parent_id=pid)
             if not html:
                 break
@@ -5865,6 +5986,24 @@ OCR_SEARCH_NUM_KEYS = ("text_threshold", "low_text", "link_threshold",
 
 def _clamp(v, lo, hi):
     return lo if v < lo else hi if v > hi else v
+
+
+def url_under_prefix(url: str, prefix: str) -> bool:
+    """v1.52: лежит ли URL внутри раздела-сервера `prefix`."""
+    u = norm_url(url or "").rstrip("/")
+    p = norm_url(prefix or "").rstrip("/")
+    if not u or not p:
+        return False
+    return u == p or u.startswith(p + "/") or u.startswith(p + "?") or u.startswith(p + "#")
+
+
+def owner_server_url(url: str, server_urls) -> str:
+    """v1.52: самый длинный подходящий сервер-владелец для URL ('' — не найден)."""
+    best = ""
+    for p in server_urls or []:
+        if url_under_prefix(url, p) and len(norm_url(p)) > len(norm_url(best)):
+            best = p
+    return best
 
 
 # ── v1.52: покоординатный подъём — по одному параметру за пробу ───────────
@@ -10004,7 +10143,7 @@ class SelectiveParserWindow(tk.Toplevel):
                         delay = random.uniform(
                             getattr(self.app.http, "page_delay_min", PAGE_DELAY_MIN),
                             getattr(self.app.http, "page_delay_max", PAGE_DELAY_MAX),
-                        ) * getattr(self.app.http, "stealth_mult", 1.0)
+                        )
                         self.app._log(f"    ⏳ [Темп] Пауза {delay:.1f}с перед запросом следующей темы с форума...", "debug")
                         t_sleep_start = time.monotonic()
                         while time.monotonic() - t_sleep_start < delay:
@@ -11794,6 +11933,188 @@ class OcrLabWindow(tk.Toplevel):
         self.destroy()
 
 
+class SpeedWindow(tk.Toplevel):
+    """v1.52: отдельное окно настройки скорости для всех этапов."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title("⏱ Скорость — паузы и адаптивный режим")
+        self.configure(bg=C["bg"])
+        self.geometry("640x600")
+        self.resizable(False, False)
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        cfg = dict(app._speed_cfg)
+        self.vars = {}
+        self.v_adaptive = tk.BooleanVar(value=bool(cfg.get("adaptive", True)))
+        self.v_step = tk.StringVar(value=f"{cfg.get('adaptive_step', 0.05) * 100:g}")
+        self.v_backoff = tk.StringVar(value=f"{cfg.get('adaptive_backoff', 0.15) * 100:g}")
+        self.v_okrun = tk.StringVar(value=str(cfg.get("adaptive_ok_run", 10)))
+        self.v_now = tk.StringVar(value="")
+        self._build(cfg)
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+        self.after(500, self._tick)
+
+    # ── построение ────────────────────────────────────────────
+    def _entry(self, parent, key, cfg, width=6):
+        val = cfg.get(key, 0)
+        text = f"{val:g}" if isinstance(val, (int, float)) else str(val)
+        var = tk.StringVar(value=text)
+        self.vars[key] = var
+        tk.Entry(parent, textvariable=var, width=width, bg=C["entry"], fg=C["text"],
+                 insertbackground=C["text"], relief="flat", justify="center",
+                 font=("Segoe UI", 9)).pack(side="left", padx=2)
+
+    def _pair(self, parent, label, key_min, key_max, cfg, hint=""):
+        f = tk.Frame(parent, bg=C["panel"])
+        f.pack(fill="x", padx=10, pady=3)
+        tk.Label(f, text=label, width=30, anchor="w", bg=C["panel"], fg=C["text"],
+                 font=("Segoe UI", 9)).pack(side="left")
+        self._entry(f, key_min, cfg)
+        tk.Label(f, text="—", bg=C["panel"], fg=C["sub"]).pack(side="left")
+        self._entry(f, key_max, cfg)
+        if hint:
+            tk.Label(f, text=hint, bg=C["panel"], fg=C["sub"],
+                     font=("Segoe UI", 8)).pack(side="left", padx=8)
+
+    def _build(self, cfg):
+        tk.Label(self, text="Скорость работы с форумом", bg=C["bg"], fg=C["accent"],
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+        tk.Label(self, text="Одна настройка на всё: Этапы 2 и 3, выборочный парсер, загрузка тем.",
+                 bg=C["bg"], fg=C["sub"], font=("Segoe UI", 8)).pack(anchor="w", padx=12)
+
+        p1 = tk.LabelFrame(self, text=" Паузы, секунды (от — до; 0 = без паузы) ",
+                           bg=C["panel"], fg=C["accent"], bd=1, relief="groove",
+                           font=("Segoe UI", 9, "bold"), padx=6, pady=4)
+        p1.pack(fill="x", padx=12, pady=(8, 4))
+        self._pair(p1, "Перед каждым запросом к форуму", "request_min", "request_max", cfg,
+                   "общий темп")
+        self._pair(p1, "Между страницами раздела", "page_min", "page_max", cfg,
+                   "листание /page-N")
+        self._pair(p1, "Между разделами (Этап 2)", "topic_min", "topic_max", cfg,
+                   "переход к следующему разделу")
+
+        p2 = tk.LabelFrame(self, text=" Адаптивный режим ",
+                           bg=C["panel"], fg=C["accent"], bd=1, relief="groove",
+                           font=("Segoe UI", 9, "bold"), padx=6, pady=4)
+        p2.pack(fill="x", padx=12, pady=4)
+        tk.Checkbutton(p2, text="Искать максимальный безопасный темп автоматически",
+                       variable=self.v_adaptive, bg=C["panel"], fg=C["text"],
+                       activebackground=C["panel"], selectcolor=C["entry"],
+                       font=("Segoe UI", 9)).pack(anchor="w", padx=6, pady=2)
+        tk.Label(p2, text="Пока форум не блокирует — пауза постепенно уменьшается; "
+                          "при блокировке слегка откатывается назад.",
+                 bg=C["panel"], fg=C["sub"], font=("Segoe UI", 8),
+                 wraplength=560, justify="left").pack(anchor="w", padx=6)
+
+        f1 = tk.Frame(p2, bg=C["panel"])
+        f1.pack(fill="x", padx=10, pady=(4, 2))
+        tk.Label(f1, text="Ускорение за серию успехов, %", width=30, anchor="w",
+                 bg=C["panel"], fg=C["text"], font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(f1, textvariable=self.v_step, width=6, bg=C["entry"], fg=C["text"],
+                 insertbackground=C["text"], relief="flat", justify="center",
+                 font=("Segoe UI", 9)).pack(side="left", padx=2)
+        tk.Label(f1, text="успехов подряд:", width=16, anchor="w", bg=C["panel"],
+                 fg=C["sub"], font=("Segoe UI", 8)).pack(side="left", padx=(10, 2))
+        tk.Entry(f1, textvariable=self.v_okrun, width=5, bg=C["entry"], fg=C["text"],
+                 insertbackground=C["text"], relief="flat", justify="center",
+                 font=("Segoe UI", 9)).pack(side="left", padx=2)
+
+        f2 = tk.Frame(p2, bg=C["panel"])
+        f2.pack(fill="x", padx=10, pady=(0, 4))
+        tk.Label(f2, text="Откат при блокировке, %", width=30, anchor="w",
+                 bg=C["panel"], fg=C["text"], font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(f2, textvariable=self.v_backoff, width=6, bg=C["entry"], fg=C["text"],
+                 insertbackground=C["text"], relief="flat", justify="center",
+                 font=("Segoe UI", 9)).pack(side="left", padx=2)
+        tk.Label(f2, text="пауза делится на 100 и умножается на (1 + %/100)",
+                 bg=C["panel"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="left", padx=8)
+
+        tk.Label(self, textvariable=self.v_now, bg=C["bg"], fg=C["green"],
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14, pady=(6, 0))
+
+        btns = tk.Frame(self, bg=C["bg"])
+        btns.pack(fill="x", padx=12, pady=10)
+        for text, cmd, color in (("Применить", self._apply, C["green"]),
+                                 ("Сброс к безопасным", self._reset, C["orange"]),
+                                 ("Закрыть", self._close, C["red"])):
+            tk.Button(btns, text=text, command=cmd, bg=color, fg=C["text"],
+                      relief="flat", bd=0, padx=12, pady=4,
+                      font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side="left", padx=4)
+
+        tk.Label(self, text="Потоки (Глобальные настройки) влияют только на Этап 3 — "
+                            "параллельный парсинг тем. Этап 2 идёт последовательно: "
+                            "его скорость задаётся паузами выше.",
+                 bg=C["bg"], fg=C["sub"], font=("Segoe UI", 8), wraplength=600,
+                 justify="left").pack(anchor="w", padx=12)
+
+    # ── действия ──────────────────────────────────────────────
+    def _fill(self, cfg):
+        for key, var in self.vars.items():
+            val = cfg.get(key)
+            if isinstance(val, (int, float)):
+                var.set(f"{val:g}")
+        self.v_adaptive.set(bool(cfg.get("adaptive")))
+        self.v_step.set(f"{cfg.get('adaptive_step', 0.05) * 100:g}")
+        self.v_backoff.set(f"{cfg.get('adaptive_backoff', 0.15) * 100:g}")
+        self.v_okrun.set(str(cfg.get("adaptive_ok_run", 10)))
+
+    def _collect(self):
+        raw = {k: v.get() for k, v in self.vars.items()}
+        raw["adaptive"] = bool(self.v_adaptive.get())
+        try:
+            raw["adaptive_step"] = float(str(self.v_step.get()).replace(",", ".")) / 100.0
+        except Exception:
+            pass
+        try:
+            raw["adaptive_backoff"] = float(str(self.v_backoff.get()).replace(",", ".")) / 100.0
+        except Exception:
+            pass
+        try:
+            raw["adaptive_ok_run"] = int(float(str(self.v_okrun.get()).replace(",", ".")))
+        except Exception:
+            pass
+        return raw
+
+    def _apply(self):
+        cfg = self.app._set_speed(self._collect())
+        self._fill(cfg)
+
+    def _reset(self):
+        cfg = self.app._set_speed(dict(SPEED_DEFAULTS))
+        self._fill(cfg)
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            self.app._speed_win = None
+        except Exception:
+            pass
+        self.destroy()
+
+    def _tick(self):
+        try:
+            rate = self.app.http._rate
+            state = "ВКЛ" if SPEED.get("adaptive") else "ВЫКЛ"
+            self.v_now.set(f"Сейчас: пауза {rate.interval():.2f} с  ·  "
+                           f"×{rate.multiplier():.2f} к минимуму  ·  адаптив {state}")
+        except Exception:
+            pass
+        try:
+            self.after(700, self._tick)
+        except Exception:
+            pass
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -11809,21 +12130,24 @@ class App(tk.Tk):
         self.executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
         self.project = Project(FORUM_BASE_URL)
 
-        # v1.47: единая настройка темпа для Этапов 2, 3 и выборочного парсера
-        self.v_delay_min = tk.StringVar(value=f"{PAGE_DELAY_MIN:g}")
-        self.v_delay_max = tk.StringVar(value=f"{PAGE_DELAY_MAX:g}")
+        # v1.52: единые настройки скорости (окно «⏱ Скорость»)
         try:
-            _cfg0 = self.project.load_config()
-            if _cfg0.get("request_delay_min") is not None:
-                self.v_delay_min.set(str(_cfg0["request_delay_min"]))
-            if _cfg0.get("request_delay_max") is not None:
-                self.v_delay_max.set(str(_cfg0["request_delay_max"]))
+            self._cfg_initial = self.project.load_config()
         except Exception:
-            pass
-        try:
-            self._apply_delay_settings(save=False, log=False)
-        except Exception:
-            pass
+            self._cfg_initial = {}
+        _raw_speed = dict(self._cfg_initial.get("speed") or {})
+        if not _raw_speed:
+            # совместимость: старые поля «Пауза перед запросом»
+            if self._cfg_initial.get("request_delay_min") is not None:
+                _raw_speed["request_min"] = self._cfg_initial.get("request_delay_min")
+            if self._cfg_initial.get("request_delay_max") is not None:
+                _raw_speed["request_max"] = self._cfg_initial.get("request_delay_max")
+        self._speed_cfg = apply_speed_raw(_raw_speed)
+        self.http.apply_speed(self._speed_cfg)
+        self.v_delay_min = tk.StringVar(value=f"{self._speed_cfg['request_min']:g}")
+        self.v_delay_max = tk.StringVar(value=f"{self._speed_cfg['request_max']:g}")
+        self.v_speed_info = tk.StringVar(value=self._speed_summary(self._speed_cfg))
+        self._speed_win = None
 
         # v1.47: профиль OCR мог сохраниться в config.json — переносим в файл движка
         try:
@@ -11862,9 +12186,6 @@ class App(tk.Tk):
         self.v_fast = tk.BooleanVar(value=bool(cfg.get("fast_path_enabled", FAST_PATH_ENABLED_DEFAULT)))
         self.v_fast.trace_add("write", lambda *_: self._on_fast_toggle())
         self.http.fast_enabled = self.v_fast.get()
-        self.v_stealth = tk.BooleanVar(value=bool(cfg.get("stealth_mode", False)))
-        self.v_stealth.trace_add("write", lambda *_: self._on_stealth_toggle())
-        self._apply_stealth(self.v_stealth.get(), silent=True)
         # v1.30: режим Этапа 3 (веб-парсер форума или чтение существующих .json)
         saved_s3 = str(cfg.get("stage3_mode", STAGE3_MODE_WEB) or STAGE3_MODE_WEB).strip().lower()
         if saved_s3 not in (STAGE3_MODE_WEB, STAGE3_MODE_JSON):
@@ -11898,8 +12219,6 @@ class App(tk.Tk):
             self.project.save_config({"topic_filters": []})
         if "fast_path_enabled" not in cfg:
             self.project.save_config({"fast_path_enabled": FAST_PATH_ENABLED_DEFAULT})
-        if "stealth_mode" not in cfg:
-            self.project.save_config({"stealth_mode": False})
         self._build()
         self._chain = None
         self._enable_global_copy()
@@ -12144,22 +12463,15 @@ class App(tk.Tk):
         tk.Label(bar3, text="по одному или всё сразу: скан → документы (+clean)",
                  bg=C["panel"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="right", padx=10)
 
-        # v1.47: настраиваемая пауза для Этапов 2 и 3 (общая с выборочным парсером)
+        # v1.52: скорость — единое окно для всех этапов
         tempo = tk.Frame(outer, bg=C["panel2"], pady=4, padx=10)
         tempo.pack(fill="x")
-        tk.Label(tempo, text="⏱ Пауза перед запросом (Этап 2/3), сек:", bg=C["panel2"],
-                 fg=C["text"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 4))
-        for var in (self.v_delay_min, self.v_delay_max):
-            ent = tk.Entry(tempo, textvariable=var, width=5, bg=C["entry"], fg=C["text"],
-                           insertbackground=C["text"], relief="flat",
-                           font=("Segoe UI", 9), justify="center")
-            ent.pack(side="left", padx=2)
-            ent.bind("<Return>", lambda e: self._apply_delay_settings())
-            ent.bind("<FocusOut>", lambda e: self._apply_delay_settings())
-        tk.Label(tempo, text="(от — до; 0 = без паузы, выше риск бана)  ·  быстрый путь ≈40 %",
-                 bg=C["panel2"], fg=C["sub"], font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
-        tk.Button(tempo, text="Применить", command=self._apply_delay_settings,
-                  bg=C["accent"], fg=C["text"], relief="flat", bd=0, padx=8, pady=2,
+        tk.Label(tempo, text="⏱ Скорость:", bg=C["panel2"], fg=C["text"],
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
+        tk.Label(tempo, textvariable=self.v_speed_info, bg=C["panel2"], fg=C["sub"],
+                 font=("Segoe UI", 8)).pack(side="left")
+        tk.Button(tempo, text="⚙ Настроить скорость…", command=self._show_speed_window,
+                  bg=C["accent"], fg=C["text"], relief="flat", bd=0, padx=10, pady=3,
                   font=("Segoe UI", 8, "bold"), cursor="hand2").pack(side="right", padx=4)
 
     def _on_tree_double_click(self, event):
@@ -12295,7 +12607,8 @@ class App(tk.Tk):
                        bg=C["panel"], fg=C["sub"], activebackground=C["panel"],
                        selectcolor=C["entry"], font=("Segoe UI", 8)).grid(row=2, column=0, columnspan=3, sticky="w",
                                                                           padx=8, pady=2)
-        tk.Label(cfg_f, text="Потоков:", bg=C["panel"], fg=C["sub"], font=("Segoe UI", 8)).grid(row=3, column=0,
+        tk.Label(cfg_f, text="Потоков (Этап 3):", bg=C["panel"], fg=C["sub"],
+                 font=("Segoe UI", 8)).grid(row=3, column=0,
                                                                                                 sticky="w", padx=8,
                                                                                                 pady=4)
         self.v_workers = tk.IntVar(value=getattr(self, "_workers_n", MAX_WORKERS))
@@ -12306,10 +12619,11 @@ class App(tk.Tk):
                        bg=C["panel"], fg=C["text"], activebackground=C["panel"],
                        selectcolor=C["entry"], font=("Segoe UI", 8)).grid(row=4, column=0, columnspan=3, sticky="w",
                                                                           padx=8, pady=2)
-        tk.Checkbutton(cfg_f, text="🐢 Тихий режим (паузы ×3, после бана)", variable=self.v_stealth,
-                       bg=C["panel"], fg=C["text"], activebackground=C["panel"],
-                       selectcolor=C["entry"], font=("Segoe UI", 8)).grid(row=5, column=0, columnspan=3, sticky="w",
-                                                                          padx=8, pady=2)
+        tk.Button(cfg_f, text="⏱ Скорость: паузы и адаптивный режим…",
+                  command=self._show_speed_window, bg=C["accent"], fg=C["text"],
+                  relief="flat", bd=0, padx=8, pady=2,
+                  font=("Segoe UI", 8, "bold"), cursor="hand2").grid(
+                      row=5, column=0, columnspan=3, sticky="w", padx=8, pady=4)
 
         disp_f = tk.LabelFrame(right, text="  📊  Диспетчер процессов  ", bg=C["panel"], fg=C["green"],
                                font=("Segoe UI", 9, "bold"), bd=1, relief="groove")
@@ -12396,17 +12710,6 @@ class App(tk.Tk):
         self._log(f"⚡ Быстрый режим {'ВКЛ (cookies + браузер-запасной)' if val else 'ВЫКЛ (только браузер)'}",
                   "info")
 
-    def _on_stealth_toggle(self):
-        try:
-            val = bool(self.v_stealth.get())
-        except Exception:
-            return
-        self._apply_stealth(val)
-        try:
-            self.project.save_config({"stealth_mode": val})
-        except Exception:
-            pass
-
     def _on_stage3_mode_change(self):
         try:
             mode = str(self.v_stage3_mode.get() or STAGE3_MODE_WEB).strip().lower()
@@ -12415,18 +12718,6 @@ class App(tk.Tk):
             self.project.save_config({"stage3_mode": mode})
         except Exception:
             pass
-
-    def _apply_stealth(self, val: bool, silent: bool = False):
-        """v1.21: 🐢 Тихий режим — все паузы ×3 (и браузерные, и быстрые)."""
-        mult = 3.0 if val else 1.0
-        self.http.stealth_mult = mult
-        try:
-            self.http._rate.pace_mult = mult
-        except Exception:
-            pass
-        if not silent:
-            self._log(f"🐢 Тихий режим {'ВКЛ: паузы ×3 — медленно, но незаметно' if val else 'ВЫКЛ: обычный темп'}",
-                      "info")
 
     def _update_transport_indicator(self):
         try:
@@ -13505,16 +13796,17 @@ class App(tk.Tk):
         self.executor = ThreadPoolExecutor(max_workers=n)
         old.shutdown(wait=False)
         self._log(
-            f"⚙ Потоков установлено: {n} "
-            f"(быстрый путь ⚡cookies реально параллелится; глобальный рейт-лимитер "
-            f"держит безопасный темп — сайт не перегружается; "
-            f"запросы через браузер 🌐 всегда строго последовательны)",
+            f"⚙ Потоков установлено: {n} — это потоки Этапа 3 "
+            f"(параллельный парсинг тем). Этап 2 идёт последовательно: "
+            f"его скорость задаётся паузами в окне «⏱ Скорость»; "
+            f"глобальный рейт-лимитер держит безопасный темп, "
+            f"запросы через браузер 🌐 всегда строго последовательны.",
             "info"
         )
         if n > SAFE_WORKERS_FAST:
             self._log(
                 f"⚠ Потоков больше {SAFE_WORKERS_FAST}: риск бана резко растёт. "
-                f"Снизьте до 1–{SAFE_WORKERS_FAST} или включите 🐢 Тихий режим.", "warn"
+                f"Снизьте до 1–{SAFE_WORKERS_FAST} или увеличьте паузы в окне «⏱ Скорость».", "warn"
             )
 
     def _ensure_cookies_loaded(self) -> bool:
@@ -14245,6 +14537,35 @@ class App(tk.Tk):
             return result["nodes"], result["stage3_mode"]
         return result["nodes"]
 
+    def _node_server_url(self, node) -> str:
+        """v1.52: сервер-владелец узла — сначала по URL, потом по дереву.
+
+        Раньше принадлежность определялась только по `_tree_iid`, и если у
+        корня сервера iid не совпадал с текущим деревом, владелец считался
+        неизвестным — такой узел проходил фильтр и сканировался, даже когда
+        его сервер не выбран в окне «Выберите серверы для обработки».
+        """
+        url = getattr(node, "url", "") or ""
+        servers = [(sn.url or "") for sn in self._server_root_nodes()]
+        own = owner_server_url(url, servers)
+        if own:
+            return norm_url(own).rstrip("/")
+
+        iid = getattr(node, "_tree_iid", None)
+        if not iid:
+            return ""
+        by_iid = {}
+        for sn in self._server_root_nodes():
+            siid = getattr(sn, "_tree_iid", None)
+            if siid and (sn.url or ""):
+                by_iid[siid] = norm_url(sn.url).rstrip("/")
+        cur = iid
+        while cur:
+            if cur in by_iid:
+                return by_iid[cur]
+            cur = self.tree.parent(cur)
+        return ""
+
     def _selected_nodes_for_stage2(self, selected_servers):
         all_server_iids = set()
 
@@ -14278,6 +14599,8 @@ class App(tk.Tk):
 
             return own in selected_server_iids
 
+        chosen_urls = [norm_url(n.url or "").rstrip("/") for n in selected_servers]
+
         seen = set()
         selected = []
 
@@ -14290,6 +14613,11 @@ class App(tk.Tk):
                 continue
 
             if self._is_anchor_node(node):
+                continue
+
+            # v1.52: главный фильтр — по серверу-владельцу, а не по iid.
+            owner = self._node_server_url(node)
+            if owner and owner not in chosen_urls:
                 continue
 
             if not allowed_iid(iid):
@@ -14347,17 +14675,23 @@ class App(tk.Tk):
 
             return None
 
+        chosen_urls = [norm_url(n.url or "").rstrip("/") for n in selected_servers]
+
         result = []
 
         for node in nodes:
-            iid = getattr(node, "_tree_iid", None)
+            own_url = self._node_server_url(node)
+            if own_url:
+                if own_url in chosen_urls:
+                    result.append(node)
+                continue
 
+            iid = getattr(node, "_tree_iid", None)
             if not iid:
                 result.append(node)
                 continue
 
             own = owner_server_iid(iid)
-
             if own is None or own in selected_server_iids:
                 result.append(node)
 
@@ -14519,7 +14853,11 @@ class App(tk.Tk):
                 _owner_map = owner_server_map(self._server_root_nodes())
                 _azb_n = sum(1 for v in _azb_map.values() if (v or {}).get("azb"))
                 em.step_state(s_azb, "done", f"АЗБ есть: {_azb_n}")
-                scanner.scan_deep(selected, owner_map=_owner_map, azb_map=_azb_map)
+                scanner.scan_deep(
+                    selected, owner_map=_owner_map, azb_map=_azb_map,
+                    allowed_prefixes=[n.url for n in selected_servers],
+                    server_prefixes=[n.url for n in self._server_root_nodes()],
+                )
                 s_save = em.step_added(pid, "Сохранение структуры", "💾")
                 em.step_state(s_save, "running")
                 self.project.save_struct(self.nodes)
@@ -15761,28 +16099,61 @@ class App(tk.Tk):
             except Exception:
                 pass
 
-    def _apply_delay_settings(self, save=True, log=True):
-        """v1.47: применяет паузу из полей (Этапы 2/3, выборочный парсер)."""
+    @staticmethod
+    def _speed_summary(cfg):
+        ad = "адаптив ВКЛ" if cfg.get("adaptive") else "адаптив ВЫКЛ"
+        return (f"запрос {cfg['request_min']:g}–{cfg['request_max']:g} с · "
+                f"страницы {cfg['page_min']:g}–{cfg['page_max']:g} с · "
+                f"разделы {cfg['topic_min']:g}–{cfg['topic_max']:g} с · {ad}")
+
+    def _set_speed(self, raw, save=True, log=True):
+        """v1.52: применяет настройки скорости ко всем этапам."""
+        cfg = apply_speed_raw(raw)
+        self._speed_cfg = cfg
+        a, b = self.http.apply_speed(cfg)
         try:
-            _dmin = float(str(self.v_delay_min.get()).replace(",", "."))
-            _dmax = float(str(self.v_delay_max.get()).replace(",", "."))
+            self.v_delay_min.set(f"{cfg['request_min']:g}")
+            self.v_delay_max.set(f"{cfg['request_max']:g}")
+            self.v_speed_info.set(self._speed_summary(cfg))
         except Exception:
-            _dmin, _dmax = PAGE_DELAY_MIN, PAGE_DELAY_MAX
-        a, b = self.http.apply_request_delays(_dmin, _dmax)
-        self.v_delay_min.set(f"{a:g}")
-        self.v_delay_max.set(f"{b:g}")
+            pass
         if save:
             try:
-                self.project.save_config({"request_delay_min": a, "request_delay_max": b})
+                self.project.save_config({"speed": dict(cfg),
+                                          "request_delay_min": a,
+                                          "request_delay_max": b})
             except Exception:
                 pass
         if log:
             try:
-                self._log(f"⏱ Темп: пауза {a:g}–{b:g} с (быстрый путь "
-                          f"{self.http.fast_delay_min:g}–{self.http.fast_delay_max:g} с)", "info")
+                self._log(f"⏱ Скорость: {self._speed_summary(cfg)}", "info")
             except Exception:
                 pass
-        return a, b
+        return cfg
+
+    def _show_speed_window(self):
+        try:
+            if getattr(self, "_speed_win", None) is not None and self._speed_win.winfo_exists():
+                self._speed_win.lift()
+                self._speed_win.focus_force()
+                return
+        except Exception:
+            pass
+        try:
+            self._speed_win = SpeedWindow(self)
+        except Exception as e:
+            self._log(f"⚠ Не удалось открыть окно скорости: {e}", "warn")
+
+    def _apply_delay_settings(self, save=True, log=True):
+        """v1.52: применяет скорость; поля «пауза перед запросом» тоже учитываются."""
+        raw = dict(self._speed_cfg)
+        try:
+            raw["request_min"] = float(str(self.v_delay_min.get()).replace(",", "."))
+            raw["request_max"] = float(str(self.v_delay_max.get()).replace(",", "."))
+        except Exception:
+            pass
+        cfg = self._set_speed(raw, save=save, log=log)
+        return cfg["request_min"], cfg["request_max"]
 
     def _show_ocr_lab(self):
         """v1.47: отдельное окно калибровки OCR по эталонному тексту."""
