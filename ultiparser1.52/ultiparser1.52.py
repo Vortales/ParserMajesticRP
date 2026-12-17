@@ -2215,7 +2215,9 @@ def find_subforums(soup: BeautifulSoup, base: str, debug_cb=None):
             cat_block = _find_category_block(cat_a)
 
             if cat_block:
-                for node_title_a in cat_block.select(".node-title a[href]"):
+                # v1.52: только ссылки «своей» части блока, до следующей
+                # категории — иначе сервер получает чужие разделы.
+                for node_title_a in _node_titles_after(cat_block, cat_a):
                     href  = node_title_a.get("href", "")
                     title = clean_title(node_title_a)
                     u     = make_url(href)
@@ -2301,10 +2303,43 @@ def _find_category_block(cat_anchor: Tag):
         if isinstance(cur, Tag):
             # Проверяем есть ли внутри .node-title ссылки
             if cur.select(".node-title a[href]"):
+                # v1.52: блоком может оказаться общий wrapper соседних
+                # категорий — границы режет _node_titles_after().
                 return cur
         cur = cur.parent
         depth += 1
     return None
+
+
+def _node_titles_after(block: Tag, anchor: Tag) -> list:
+    """v1.52: ссылки `.node-title`, идущие ПОСЛЕ якоря категории и ДО
+    следующей категории.
+
+    Даже если контейнер случайно захватил соседние категории, подразделы
+    берутся только из «своей» части DOM.
+    """
+    out = []
+    started = False
+    try:
+        descendants = list(block.descendants)
+    except Exception:
+        return out
+    for el in descendants:
+        if el is anchor:
+            started = True
+            continue
+        if not isinstance(el, Tag):
+            continue
+        if el.name == "a":
+            classes = el.get("class") or []
+            if "uix_categoryTitle" in classes and el is not anchor:
+                if started:
+                    break
+                continue
+            href = (el.get("href") or "").strip()
+            if started and href and el.find_parent(class_="node-title"):
+                out.append(el)
+    return out
 
 
 def _collect_siblings_until_next_cat(cat_anchor: Tag, debug_cb=None):
@@ -3589,6 +3624,9 @@ class Scanner:
         self._vlock = threading.Lock()
         self.disappeared_selected_threads = []
         self.new_threads_found = []
+        # v1.52: узлы, которые по крошкам принадлежат чужому серверу —
+        # после сканирования вырезаем их из дерева.
+        self.foreign_nodes = []
 
     # ──────────────────────────────────────────────
     #  Внутренние утилиты
@@ -3809,6 +3847,7 @@ class Scanner:
         total_done = [0]
         # v1.17: total — всё известное поддерево (раньше только корни → 1000%+).
         total_nodes = [sum(len(flatten_nodes([n])) for n in selected_nodes)]
+        self.foreign_nodes = []
         em = self.emitter
         root_pid = self.emitter_parent
 
@@ -3845,6 +3884,23 @@ class Scanner:
                 if em and s_node:
                     em.step_state(s_node, "error", "страница недоступна")
                 return
+            # v1.52: вторая, надёжная проверка владельца — по крошкам страницы.
+            # URL разделов плоские, поэтому дерево/префикс могут соврать;
+            # крошки показывают настоящего сервера-родителя.
+            _bc_owner = owner_from_page(soup, node.url, server_prefixes or [])
+            if _bc_owner and not server_allowed(_bc_owner, allowed_prefixes):
+                if node not in self.foreign_nodes:
+                    self.foreign_nodes.append(node)
+                self.log(
+                    f"{indent}⏭ «{node.title}» принадлежит другому серверу "
+                    f"({_bc_owner}) — не выбран для обработки, пропуск"
+                )
+                if em and s_node:
+                    em.step_state(s_node, "skipped", "другой сервер")
+                return
+            if _bc_owner:
+                _owner = _bc_owner
+                _azb_date = ((azb_map or {}).get(_owner, {}) or {}).get("azb", "") or ""
             real = page_title(soup)
             if real:
                 node.title = real
@@ -4027,6 +4083,30 @@ class Scanner:
             self.log(f"\n▶ Начинаю раздел: «{node.title}»")
             dfs(node, depth=0, emitter_pid=root_pid,
                 owner=(owner_map or {}).get(id(node), ""))
+        # v1.52: вычищаем из дерева разделы чужих серверов, иначе они
+        # сохраняются в структуру и «переезжают» в следующие запуски.
+        if self.foreign_nodes:
+            _foreign_ids = {id(n) for n in self.foreign_nodes}
+            _removed = []
+
+            def _prune(node):
+                keep = []
+                for ch in list(node.children or []):
+                    if id(ch) in _foreign_ids:
+                        _removed.append(ch)
+                        continue
+                    _prune(ch)
+                    keep.append(ch)
+                node.children = keep
+
+            for _root in selected_nodes:
+                _prune(_root)
+            if _removed:
+                self.log(
+                    f"🧹 Убрано чужих разделов (другой сервер): {len(_removed)}"
+                )
+                for _n in _removed[:10]:
+                    self.log(f"    ✂ {_n.title}")
         all_nodes = []
         for n in selected_nodes:
             all_nodes.extend(flatten_nodes([n]))
@@ -6031,6 +6111,61 @@ def owner_server_url(url: str, server_urls) -> str:
     for p in server_urls or []:
         if url_under_prefix(url, p) and len(norm_url(p)) > len(norm_url(best)):
             best = p
+    return best
+
+
+# v1.52: «хлебные крошки» — настоящая цепочка предков страницы.
+BREADCRUMB_SELECTORS = (
+    "ul.breadcrumb a[href]",
+    ".breadcrumb li a[href]",
+    "nav.breadcrumb a[href]",
+    ".p-breadcrumbs a[href]",
+    '[itemprop="itemListElement"] a[href]',
+)
+
+
+def breadcrumb_urls(soup, base: str = "") -> list:
+    """v1.52: ссылки крошек страницы (без дублей, в порядке появления)."""
+    if soup is None:
+        return []
+    out, seen = [], set()
+    for sel in BREADCRUMB_SELECTORS:
+        try:
+            anchors = soup.select(sel)
+        except Exception:
+            continue
+        for a in anchors:
+            href = (a.get("href") or "").strip()
+            if not href or href.startswith("#"):
+                continue
+            u = abs_url(href, base) if base else href.rstrip("/")
+            key = norm_url(u)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(u)
+    return out
+
+
+def owner_from_page(soup, page_url: str, server_urls) -> str:
+    """v1.52: сервер-владелец страницы по её крошкам.
+
+    URL разделов XenForo плоские (`/forums/slug.ID/`), поэтому по префиксу
+    родителя владельца не вычислить. Крошки содержат настоящих предков —
+    по ним и находим сервер. Нет крошек/совпадений → '' (владелец
+    неизвестен, такой узел не блокируем).
+    """
+    if not server_urls:
+        return ""
+    base = base_of(page_url) if page_url else ""
+    cands = list(breadcrumb_urls(soup, base))
+    if page_url:
+        cands.append(page_url)
+    best = ""
+    for u in cands:
+        own = owner_server_url(u, server_urls)
+        if own and len(norm_url(own)) > len(norm_url(best)):
+            best = own
     return best
 
 
@@ -14846,6 +14981,11 @@ class App(tk.Tk):
         self._chain = {"servers": list(selected_servers)} if _chain else None
         self._log("=" * 50, "head")
         self._log(f"🔍 ЭТАП 2: Глубокое сканирование {len(selected)} {plural(len(selected), 'раздел', 'раздела', 'разделов')}", "head")
+        # v1.52: явный список серверов в обработке — чтобы в логе было видно,
+        # кого именно сканируем (и кого сканировать НЕ должны).
+        _srv_names = ", ".join((getattr(sn, "title", "") or getattr(sn, "url", ""))
+                               for sn in selected_servers)
+        self._log(f"🖥 Серверы в обработке ({len(selected_servers)}): {_srv_names}", "info")
 
         def worker():
             t0 = time.monotonic()

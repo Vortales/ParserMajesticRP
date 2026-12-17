@@ -1513,5 +1513,166 @@ class TestV152ForumPagination(unittest.TestCase):
         self.assertEqual(calls[-1], "https://f.ru/forums/sect.1/page-3")
 
 
+class TestV152ForeignServer(unittest.TestCase):
+    """v1.52: Этап 2 не должен уходить в сервер, не выбранный для обработки.
+
+    Разделы XenForo живут по плоским URL (`/forums/slug.ID/`), поэтому
+    принадлежность серверу по префиксу URL не определяется. Настоящая
+    иерархия есть только в «хлебных крошках» страницы — по ним и считаем.
+    """
+
+    MEMPHIS = "https://f.ru/forums/memphis.1/"
+    DETROIT = "https://f.ru/forums/detroit.2/"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = _load_parser()
+
+    def _soup(self, crumbs, title=""):
+        links = "".join(f'<li class="crumb"><a href="{u}">{u}</a></li>' for u in crumbs)
+        return self.m.BeautifulSoup(
+            f'<html><head><title>{title}</title></head><body>'
+            f'<ul class="breadcrumb">{links}</ul></body></html>',
+            self.m.BS_PARSER)
+
+    # ── владелец страницы по крошкам ──────────────────────────
+    def test_owner_from_page_uses_breadcrumbs(self):
+        m = self.m
+        soup = self._soup(["https://f.ru/",
+                           self.DETROIT,
+                           "https://f.ru/forums/iskovye-zayavleniya.1426/"])
+        own = m.owner_from_page(soup, "https://f.ru/forums/iskovye-zayavleniya.1426/",
+                                [self.MEMPHIS, self.DETROIT])
+        self.assertEqual(m.norm_url(own), m.norm_url(self.DETROIT))
+
+    def test_owner_from_page_is_empty_without_crumbs(self):
+        """Нет крошек → владелец неизвестен (такой раздел не блокируем)."""
+        m = self.m
+        soup = self._soup([])
+        self.assertEqual(
+            m.owner_from_page(soup, "https://f.ru/forums/obshchie-pravila.9/",
+                              [self.MEMPHIS, self.DETROIT]), "")
+
+    def test_breadcrumb_urls_absolute(self):
+        m = self.m
+        soup = self.m.BeautifulSoup(
+            '<ul class="breadcrumb"><li><a href="/">Форум</a></li>'
+            '<li><a href="/forums/detroit.2/">Detroit</a></li></ul>',
+            m.BS_PARSER)
+        urls = [m.norm_url(u) for u in m.breadcrumb_urls(soup, "https://f.ru")]
+        self.assertIn("https://f.ru/forums/detroit.2", urls)
+
+    # ── DFS: чужой сервер не сканируется ──────────────────────
+    def _scanner(self, pages, log):
+        m = self.m
+
+        class FakeHttp:
+            def get(self, url, **kw):
+                return pages.get(url, "")
+
+        sc = m.Scanner.__new__(m.Scanner)
+        sc.http = FakeHttp()
+        sc.emitter = None
+        sc.emitter_parent = None
+        sc.abort = types.SimpleNamespace(is_set=lambda: False)
+        sc.log = log.append
+        sc.progress = lambda s: None
+        sc.debug = lambda s: None
+        sc.project_dir = Path(".")
+        sc._visited = set()
+        import threading
+        sc._vlock = threading.Lock()
+        sc.disappeared_selected_threads = []
+        sc.new_threads_found = []
+        sc.foreign_nodes = []
+        sc._fetch_soup = lambda url, **kw: m.BeautifulSoup(pages.get(url, ""), m.BS_PARSER)
+        self.collected = []
+        sc._collect_thread_titles = (
+            lambda *a, **kw: (self.collected.append(a[2] if len(a) > 2 else ""), [])[1]
+        )
+        return sc
+
+    def test_scan_deep_skips_foreign_server_by_breadcrumbs(self):
+        m = self.m
+        root = m.Node(self.MEMPHIS, "Memphis")
+        foreign = m.Node("https://f.ru/forums/iskovye-zayavleniya.1426/",
+                         "Рассмотренные исковые заявления")
+        root.children.append(foreign)
+
+        pages = {
+            self.MEMPHIS: str(self._soup(["https://f.ru/", self.MEMPHIS])),
+            foreign.url: str(self._soup(["https://f.ru/", self.DETROIT, foreign.url])),
+        }
+        log = []
+        sc = self._scanner(pages, log)
+        old = dict(m.SPEED)
+        m.apply_speed_raw({**old, "topic_min": 0, "topic_max": 0,
+                           "page_min": 0, "page_max": 0})
+        try:
+            m.Scanner.scan_deep(
+                sc, [root], owner_map={}, azb_map={},
+                allowed_prefixes=[self.MEMPHIS],
+                server_prefixes=[self.MEMPHIS, self.DETROIT])
+        finally:
+            m.apply_speed_raw(old)
+
+        self.assertEqual(self.collected, [self.MEMPHIS],
+                         "сканируется только выбранный сервер")
+        self.assertTrue(any("другой сервер" in s for s in log), log)
+        self.assertEqual(root.children, [], "чужой раздел вырезан из дерева")
+        self.assertFalse(any("Рассмотренные исковые заявления" == n.title
+                             for n in m.flatten_nodes([root])))
+
+    def test_scan_deep_keeps_own_section(self):
+        m = self.m
+        root = m.Node(self.MEMPHIS, "Memphis")
+        own = m.Node("https://f.ru/forums/iskovye-zayavleniya.1426/",
+                     "Исковые заявления")
+        root.children.append(own)
+
+        pages = {
+            self.MEMPHIS: str(self._soup(["https://f.ru/", self.MEMPHIS])),
+            own.url: str(self._soup(["https://f.ru/", self.MEMPHIS, own.url])),
+        }
+        log = []
+        sc = self._scanner(pages, log)
+        old = dict(m.SPEED)
+        m.apply_speed_raw({**old, "topic_min": 0, "topic_max": 0,
+                           "page_min": 0, "page_max": 0})
+        try:
+            m.Scanner.scan_deep(
+                sc, [root], owner_map={}, azb_map={},
+                allowed_prefixes=[self.MEMPHIS],
+                server_prefixes=[self.MEMPHIS, self.DETROIT])
+        finally:
+            m.apply_speed_raw(old)
+
+        self.assertEqual(len(self.collected), 2, self.collected)
+        self.assertIn(own.url, self.collected)
+        self.assertEqual([n.title for n in root.children], ["Исковые заявления"])
+
+    # ── Этап 1: категория не забирает чужие подразделы ─────────
+    def test_find_subforums_stops_at_next_category(self):
+        """Общий wrapper соседних категорий не должен давать дубли разделов."""
+        m = self.m
+        html = (
+            '<div id="wrap">'
+            '<a class="uix_categoryTitle" href="/#cat-1">Memphis</a>'
+            '<div class="node"><div class="node-title">'
+            '<a href="/forums/memphis.1/">Memphis</a></div></div>'
+            '<a class="uix_categoryTitle" href="/#cat-2">Detroit</a>'
+            '<div class="node"><div class="node-title">'
+            '<a href="/forums/detroit.2/">Detroit</a></div></div>'
+            '</div>'
+        )
+        soup = m.BeautifulSoup(html, m.BS_PARSER)
+        cats = m.find_subforums(soup, "https://f.ru")
+        self.assertEqual([c.title for c in cats], ["Memphis", "Detroit"])
+        self.assertEqual([ch.url for ch in cats[0].children],
+                         ["https://f.ru/forums/memphis.1"])
+        self.assertEqual([ch.url for ch in cats[1].children],
+                         ["https://f.ru/forums/detroit.2"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
