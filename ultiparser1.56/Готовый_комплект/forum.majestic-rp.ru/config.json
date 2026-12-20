@@ -1,157 +1,158 @@
 {
- "abbreviations": {},
- "telegraph_replacements": {},
- "auto_check_section_keywords": [],
- "auto_check_thread_keywords": [],
- "topic_filters": [],
- "selected_server_urls": [
-  "/#majestic-rp-memphis.1462"
- ],
- "ocr_min_chars": 150,
- "prompt_path": "promt.txt",
- "fast_path_enabled": true,
- "auto_check_thread_exclude": [],
- "history_view": {
-  "server": "Majestic РП | Memphis"
- },
- "history_exclude_words": [
-  "Обращение",
-  "Исковое",
-  "Партия"
- ],
- "workers": 4,
- "stealth_mode": true,
- "structure_exclude_words": [
-  "Постановлени",
-  "Обращение в",
-  "Аппеляционн",
-  "Уголовное дело",
-  "Заявление в",
-  "Жалоба",
-  "Test",
-  "Заявление от",
-  "Исковое заявление",
-  "Иск",
-  "партия",
-  "Отмененные",
-  "Кабинет",
-  "Офис"
- ],
- "stage3_mode": "web",
- "selective_page_mode": "full",
- "ocr_profile": {
-  "version": 1,
-  "name": "auto: up1.25 c1.29 sh1.07 b5 lt0.66 tt0.76 mag1.89 w0.2 al=none par=0 p=proc m3=0 eng=easyocr",
-  "engine": "easyocr",
-  "passes": [
-   "proc"
+  "abbreviations": {},
+  "telegraph_replacements": {},
+  "auto_check_section_keywords": [],
+  "auto_check_thread_keywords": [],
+  "topic_filters": [],
+  "selected_server_urls": [
+    "/#majestic-rp-memphis.1462"
   ],
-  "preprocess": {
-   "exif": true,
-   "invert_auto": true,
-   "invert": false,
-   "upscale": 1.25,
-   "contrast": 1.29,
-   "sharpness": 1.07,
-   "median3": false,
-   "border": 5
+  "ocr_min_chars": 150,
+  "prompt_path": "promt.txt",
+  "fast_path_enabled": true,
+  "auto_check_thread_exclude": [],
+  "history_view": {
+    "server": "Majestic РП | Memphis"
   },
-  "easyocr": {
-   "detail": 1,
-   "paragraph": false,
-   "text_threshold": 0.76,
-   "low_text": 0.45,
-   "link_threshold": 0.66,
-   "canvas_size": 2000,
-   "mag_ratio": 1.89,
-   "slope_ths": 0.1,
-   "height_ths": 0.49,
-   "width_ths": 0.2,
-   "decoder": "beamsearch",
-   "beamWidth": 5,
-   "batch_size": 1,
-   "workers": 0,
-   "allowlist": "none",
-   "min_conf": 0.25
-  },
-  "tesseract": {
-   "lang": "rus+eng",
-   "threshold": 150
-  },
-  "calibration": {
-   "score": 0.8504,
-   "images": 4,
-   "attempts": 49,
-   "updated": "2026-12-11T16:21:15"
-  }
- },
- "request_delay_min": 8.0,
- "request_delay_max": 10.0,
- "speed": {
-  "request_min": 8.0,
-  "request_max": 10.0,
-  "page_min": 4.0,
-  "page_max": 8.0,
-  "topic_min": 0.0,
-  "topic_max": 1.0,
-  "adaptive": false,
-  "adaptive_step": 0.05,
-  "adaptive_backoff": 0.15,
-  "adaptive_ok_run": 10
- },
- "pdf_preset": "readable",
- "pdf_engine": "builtin",
- "pdf_second_large": false,
- "pdf_size": 5.0,
- "pdf_page_limit": 40,
- "pdf_limit_mode": "shrink",
- "documents_mode": "split",
- "document_plan": {
-  "items": [
-   {
-    "name": "Устав LSPD",
-    "match": [
-     "устав департамента полиции"
-    ]
-   },
-   {
-    "name": "Устав LSCSD",
-    "match": [
-     "устав",
-     "sheriff"
-    ]
-   },
-   {
-    "name": "Регламент ОГП",
-    "match": [
-     "регламент подачи обращений"
-    ],
-    "section": [
-     "прокуратура"
-    ],
-    "exclude": [
-     "отменен"
-    ]
-   },
-   {
-    "name": "Устав FIB",
-    "match": [
-     "устав",
-     "federal investigation bureau"
-    ]
-   },
-   {
-    "name": "Законодательная база",
-    "prompt": true,
-    "section": [
-     "законодательная база"
-    ],
-    "exclude": [
-     "отменен"
-    ]
-   }
+  "history_exclude_words": [
+    "Обращение",
+    "Исковое",
+    "Партия"
   ],
-  "rest_name": ""
- },
- "prompt_in_common": true
+  "workers": 4,
+  "stealth_mode": true,
+  "structure_exclude_words": [
+    "Постановлени",
+    "Обращение в",
+    "Аппеляционн",
+    "Уголовное дело",
+    "Заявление в",
+    "Жалоба",
+    "Test",
+    "Заявление от",
+    "Исковое заявление",
+    "Иск",
+    "партия",
+    "Отмененные",
+    "Кабинет",
+    "Офис"
+  ],
+  "stage3_mode": "web",
+  "selective_page_mode": "full",
+  "ocr_profile": {
+    "version": 1,
+    "name": "auto: up1.25 c1.29 sh1.07 b5 lt0.66 tt0.76 mag1.89 w0.2 al=none par=0 p=proc m3=0 eng=easyocr",
+    "engine": "easyocr",
+    "passes": [
+      "proc"
+    ],
+    "preprocess": {
+      "exif": true,
+      "invert_auto": true,
+      "invert": false,
+      "upscale": 1.25,
+      "contrast": 1.29,
+      "sharpness": 1.07,
+      "median3": false,
+      "border": 5
+    },
+    "easyocr": {
+      "detail": 1,
+      "paragraph": false,
+      "text_threshold": 0.76,
+      "low_text": 0.45,
+      "link_threshold": 0.66,
+      "canvas_size": 2000,
+      "mag_ratio": 1.89,
+      "slope_ths": 0.1,
+      "height_ths": 0.49,
+      "width_ths": 0.2,
+      "decoder": "beamsearch",
+      "beamWidth": 5,
+      "batch_size": 1,
+      "workers": 0,
+      "allowlist": "none",
+      "min_conf": 0.25
+    },
+    "tesseract": {
+      "lang": "rus+eng",
+      "threshold": 150
+    },
+    "calibration": {
+      "score": 0.8504,
+      "images": 4,
+      "attempts": 49,
+      "updated": "2026-12-11T16:21:15"
+    }
+  },
+  "request_delay_min": 8.0,
+  "request_delay_max": 10.0,
+  "speed": {
+    "request_min": 8.0,
+    "request_max": 10.0,
+    "page_min": 4.0,
+    "page_max": 8.0,
+    "topic_min": 0.0,
+    "topic_max": 1.0,
+    "adaptive": false,
+    "adaptive_step": 0.05,
+    "adaptive_backoff": 0.15,
+    "adaptive_ok_run": 10
+  },
+  "pdf_preset": "readable",
+  "pdf_engine": "builtin",
+  "pdf_second_large": false,
+  "pdf_size": 5.0,
+  "pdf_page_limit": 40,
+  "pdf_limit_mode": "shrink",
+  "documents_mode": "split",
+  "doc_markup": true,
+  "document_plan": {
+    "items": [
+      {
+        "name": "Устав LSPD",
+        "match": [
+          "устав департамента полиции"
+        ]
+      },
+      {
+        "name": "Устав LSCSD",
+        "match": [
+          "устав",
+          "sheriff"
+        ]
+      },
+      {
+        "name": "Регламент ОГП",
+        "match": [
+          "регламент подачи обращений"
+        ],
+        "section": [
+          "прокуратура"
+        ],
+        "exclude": [
+          "отменен"
+        ]
+      },
+      {
+        "name": "Устав FIB",
+        "match": [
+          "устав",
+          "federal investigation bureau"
+        ]
+      },
+      {
+        "name": "Законодательная база",
+        "prompt": true,
+        "section": [
+          "законодательная база"
+        ],
+        "exclude": [
+          "отменен"
+        ]
+      }
+    ],
+    "rest_name": ""
+  },
+  "prompt_in_common": true
 }

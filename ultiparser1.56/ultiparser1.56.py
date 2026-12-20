@@ -5071,6 +5071,58 @@ def build_common_docx(prompt_text: str, general_lines: list, flat: bool = True):
     return g
 
 
+DOC_MARKUP_LEGEND = (
+    "РАЗМЕТКА: === ГЛАВА N === — глава; === СТАТЬЯ N === — статья; "
+    "=== ч. N === — часть статьи; === ПРИМЕЧАНИЕ === — примечание; "
+    "а)… — пункт списка.")
+
+_MARK_CHAPTER = re.compile(r"^Глава\s+([IVXLCDM]+|\d+)\b\.?\s*(.*)$", re.I)
+_MARK_ARTICLE = re.compile(r"^Статья\s+(\d+(?:\.\d+)*)\.?\s*(.*)$", re.I)
+_MARK_PART = re.compile(r"^ч\.\s*(\d+(?:\.\d+)*)\.?\s*(.*)$", re.I)
+_MARK_NOTE = re.compile(r"^Примечание\s*(\d+)?\s*[:.]?\s*(.*)$", re.I)
+
+
+def markup_document_lines(lines, legend: bool = True) -> list:
+    """v1.56: расставляет границы статей/глав/частей для ИИ.
+
+    === ГЛАВА IV === Иерархия и структура департамента
+    === СТАТЬЯ 16 === Запреты на использование имущества и транспорта
+    === ч. 1 === Сотрудникам департамента запрещается:
+    === ПРИМЕЧАНИЕ 1 === под иными данными ...
+    Маркеры — обычный текст, поэтому переживают схлопывание в один абзац.
+    """
+    out = [DOC_MARKUP_LEGEND] if legend else []
+    for ln in lines or []:
+        s = (ln or "").strip()
+        if not s or s.startswith("==="):
+            out.append(ln)
+            continue
+        m = _MARK_CHAPTER.match(s)
+        if m:
+            rest = m.group(2).strip()
+            out.append(f"=== ГЛАВА {m.group(1).upper()} ===" + (f" {rest}" if rest else ""))
+            continue
+        m = _MARK_ARTICLE.match(s)
+        if m:
+            rest = m.group(2).strip()
+            out.append(f"=== СТАТЬЯ {m.group(1)} ===" + (f" {rest}" if rest else ""))
+            continue
+        m = _MARK_PART.match(s)
+        if m:
+            rest = m.group(2).strip()
+            out.append(f"=== ч. {m.group(1)} ===" + (f" {rest}" if rest else ""))
+            continue
+        m = _MARK_NOTE.match(s)
+        if m and (m.group(2).strip() or m.group(1)):
+            num = m.group(1) or ""
+            rest = m.group(2).strip()
+            out.append("=== ПРИМЕЧАНИЕ" + (f" {num}" if num else "") + " ===" +
+                       (f" {rest}" if rest else ""))
+            continue
+        out.append(ln)
+    return out
+
+
 def build_selective_docx(prompt_text: str, lines: list, flat: bool = True):
     """
     v1.56: основная копия схлопывается в один абзац (flat=True) — как в 1.52;
@@ -17137,6 +17189,7 @@ class App(tk.Tk):
                 if docs_mode not in (DOCUMENTS_MODE_SINGLE, DOCUMENTS_MODE_SPLIT):
                     docs_mode = DOCUMENTS_MODE_SINGLE
                 plan_cfg = document_plan_from_config(cfg)
+                doc_markup = bool(cfg.get("doc_markup", True))
                 # v1.56: промт в «Общие правила» (по умолчанию — да).
                 prompt_in_common = bool(cfg.get("prompt_in_common", True))
                 self._abbreviations = cfg.get("abbreviations", {})
@@ -17205,17 +17258,20 @@ class App(tk.Tk):
                             # v1.54: аудит целостности по каждому документу.
                             check_and_report_integrity(g_lines, g["name"])
                             header = [g["name"], f"СЕРВЕР: {sn.title}", ""]
+                            doc_lines = header + g_lines
+                            if doc_markup:
+                                doc_lines = markup_document_lines(doc_lines)
                             # v1.56: промт — только в «Законодательную базу».
                             g_prompt = prompt_text if g.get("prompt") else ""
                             base = safe_name(g["name"])
                             # Основная копия — «куча»: все абзацы в один (как в 1.52).
                             doc = build_selective_docx(
-                                g_prompt, header + g_lines, flat=True)
+                                g_prompt, doc_lines, flat=True)
                             gpath = docs_dir / (base + ".docx")
                             doc.save(gpath)
                             # Чистая копия — с абзацами и без чистки «=»/«_».
                             clean = build_selective_docx(
-                                g_prompt, header + g_lines, flat=False)
+                                g_prompt, doc_lines, flat=False)
                             cpath = docs_dir / ("clean_" + base + ".docx")
                             clean.save(cpath, clean=True)
                             self._log(

@@ -2310,6 +2310,39 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertIsNotNone(ov)
         self.assertEqual(ov["overflow"], 0)
 
+    def test_document_markup(self):
+        m = self.m
+        out = m.markup_document_lines([
+            "Устав LSPD", "СЕРВЕР: Majestic РП | Memphis", "",
+            "Глава I. Основные положения",
+            "Статья 8.5. Текст.",
+            "ч. 2 Сотрудникам запрещается:",
+            "Примечание 1: под иными данными",
+            "=== СТАТЬЯ 1 ===",
+        ])
+        self.assertTrue(out[0].startswith("РАЗМЕТКА:"))
+        self.assertIn("=== ГЛАВА I === Основные положения", out)
+        self.assertIn("=== СТАТЬЯ 8.5 === Текст.", out)
+        self.assertIn("=== ч. 2 === Сотрудникам запрещается:", out)
+        self.assertIn("=== ПРИМЕЧАНИЕ 1 === под иными данными", out)
+        self.assertEqual(out.count("=== СТАТЬЯ 1 ==="), 1)
+
+    def test_markup_survives_flatten(self):
+        m = self.m
+        lines = m.markup_document_lines([
+            "Глава I. Основные положения",
+            "Статья 1. Устав — свод норм.",
+            "ч. 1. Текст части.",
+        ])
+        doc = m.build_selective_docx("", lines, flat=True)
+        doc.save("/tmp/_v156_marked.docx")
+        self.addCleanup(lambda: Path("/tmp/_v156_marked.docx").unlink(missing_ok=True))
+        import docx as _docx
+        text = _docx.Document("/tmp/_v156_marked.docx").paragraphs[0].text
+        self.assertIn("=== ГЛАВА I ===", text)
+        self.assertIn("=== СТАТЬЯ 1 ===", text)
+        self.assertIn("=== ч. 1 ===", text)
+
     def test_limit_mode_none(self):
         m = self.m
         self.assertIn("none", m.PDF_LIMIT_MODES)
