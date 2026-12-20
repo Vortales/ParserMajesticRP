@@ -75,6 +75,8 @@ HAS_CRYPTOGRAPHY = _ensure("cryptography", "cryptography", required=False)
 # v1.53: встроенный движок PDF (встраивает TTF и делает верный текстовый слой)
 # v1.54: склейка заголовков, аудит целостности текста, проверка текстового слоя PDF
 HAS_REPORTLAB = _ensure("reportlab", "reportlab", required=False)
+# v1.56: 7z-архив prompts (если модуль недоступен, архив собирается как ZIP)
+HAS_PY7ZR = _ensure("py7zr", "py7zr", required=False)
 if not (HAS_REQUESTS and HAS_BS4 and HAS_DOCX):
     print("\n❌ pip install requests beautifulsoup4 python-docx lxml selenium pillow easyocr")
     sys.exit(1)
