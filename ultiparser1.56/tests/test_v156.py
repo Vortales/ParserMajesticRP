@@ -2228,6 +2228,29 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertNotIn("ПРОМТ-МАРКЕР-123", m.extract_text_from_docx(plain))
         self.assertIn("ПРОМТ-МАРКЕР-123", m.extract_text_from_docx(withp))
 
+    def test_pdf_lines_wrap_within_margins(self):
+        """v1.56: в PDF строки переносятся по ширине, ничего не вылезает за поля."""
+        try:
+            import pypdfium2 as pdfium
+        except Exception:
+            self.skipTest("pypdfium2 не установлен")
+        if not getattr(self.m, "HAS_REPORTLAB", False):
+            self.skipTest("reportlab не установлен")
+        m = self.m
+        out = Path("/tmp/_v156_wrap.pdf")
+        self.addCleanup(lambda: out.unlink(missing_ok=True))
+        text = ("Очень длинная строка без переносов, проверяем ширину. " * 1500)
+        self.assertTrue(m.build_pdf_from_text(
+            text, out, size=5, columns=1, margin_cm=0.8, leading_pct=1.08))
+        doc = pdfium.PdfDocument(str(out))
+        page = doc[0]
+        width, _ = page.get_size()
+        right_margin = width - 0.8 / 2.54 * 72      # 0.8 см в пунктах
+        tp = page.get_textpage()
+        for i in range(tp.count_chars()):
+            _, _, r, _ = tp.get_charbox(i)
+            self.assertLessEqual(r, right_margin + 2.0)
+
     def test_split_mode_constants(self):
         m = self.m
         self.assertEqual(m.DOCUMENTS_MODE_SPLIT, "split")
