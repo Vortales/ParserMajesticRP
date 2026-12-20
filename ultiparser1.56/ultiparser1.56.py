@@ -4942,7 +4942,7 @@ class DocxGen:
         except Exception:
             pass
 
-    def flatten(self):
+    def flatten(self, strip_marks: bool = True):
         """v1.18: аналог Word-замены ^p -> " " (повторять, пока замен > 0).
 
         Весь документ схлопывается в один абзац: тексты всех абзацев идут
@@ -4960,10 +4960,14 @@ class DocxGen:
         joined = joined.strip()
         # v1.19: вычищаем "=" и "_" — кроме маркера конца ответа.
         # v1.31: гарантированно удаляем все "━" (U+2501)
-        _guard = "\u0001END\u0001"
-        joined = joined.replace(END_ANSWER_MARKER, _guard)
-        joined = joined.replace("=", "").replace("_", "").replace("━", "")
-        joined = joined.replace(_guard, END_ANSWER_MARKER)
+        if strip_marks:
+            _guard = "\u0001END\u0001"
+            joined = joined.replace(END_ANSWER_MARKER, _guard)
+            joined = joined.replace("=", "").replace("_", "").replace("━", "")
+            joined = joined.replace(_guard, END_ANSWER_MARKER)
+        else:
+            # v1.56: в документах «=» и «_» — часть ссылок, их не вычищаем.
+            joined = joined.replace("━", "")
         # Удаление символов могло склеить пробелы — повторяем цикл до нуля замен.
         while "  " in joined:
             joined = joined.replace("  ", " ")
@@ -5067,10 +5071,10 @@ def build_common_docx(prompt_text: str, general_lines: list, flat: bool = True):
     return g
 
 
-def build_selective_docx(prompt_text: str, lines: list):
+def build_selective_docx(prompt_text: str, lines: list, flat: bool = True):
     """
-    v1.33: Собирает итоговый .docx для Выборочного парсера без форматирования (clean-стиль).
-    Включает промт (если задан) и строки всех выбранных тем без схлопывания в единый абзац.
+    v1.56: основная копия схлопывается в один абзац (flat=True) — как в 1.52;
+    clean_копия (flat=False) сохраняет абзацы.
     """
     g = DocxGen()
     if prompt_text:
@@ -5080,6 +5084,8 @@ def build_selective_docx(prompt_text: str, lines: list):
         g.add()
     for ln in lines:
         g.add(ln)
+    if flat:
+        g.flatten(strip_marks=False)
     return g
 
 
@@ -5406,8 +5412,13 @@ def _pdf_paragraphs(text: str) -> list:
         r"Примечание|Исключение|Комментарий|ч\.)\s)",
         "\n\n", t)
     t = re.sub(r"\n{2,}", "\n\n", t)
+    # v1.56: в «схлопнутом» docx (одна куча) переносов нет — начинаем новую
+    # строку перед «Статья N», «Глава IV», «Приложение № …» и т.п., чтобы
+    # ИИ находил статью по номеру, а не в середине строки.
     parts = re.split(
-        r"\n{2,}|(?=(?:Глава|ГЛАВА|Раздел|РАЗДЕЛ)\s+\d+)", t)
+        r"\n{2,}|(?=(?:Статья|Глава|ГЛАВА|Раздел|РАЗДЕЛ|Подраздел|Параграф|"
+        r"Приложение|Примечание|Исключение|Комментарий)\s+"
+        r"(?:\d+|№|[IVXLCХⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+\b))", t)
     return [p.strip() for p in parts if p and p.strip()]
 
 
@@ -17180,11 +17191,20 @@ class App(tk.Tk):
                             header = [g["name"], f"СЕРВЕР: {sn.title}", ""]
                             # v1.56: промт — только в «Законодательную базу».
                             g_prompt = prompt_text if g.get("prompt") else ""
-                            doc = build_selective_docx(g_prompt, header + g_lines)
-                            gpath = docs_dir / (safe_name(g["name"]) + ".docx")
+                            base = safe_name(g["name"])
+                            # Основная копия — «куча»: все абзацы в один (как в 1.52).
+                            doc = build_selective_docx(
+                                g_prompt, header + g_lines, flat=True)
+                            gpath = docs_dir / (base + ".docx")
                             doc.save(gpath)
+                            # Чистая копия — с абзацами и без чистки «=»/«_».
+                            clean = build_selective_docx(
+                                g_prompt, header + g_lines, flat=False)
+                            cpath = docs_dir / ("clean_" + base + ".docx")
+                            clean.save(cpath, clean=True)
                             self._log(
                                 f"✅ Сохранён: {gpath} — тем {len(g['threads'])}", "ok")
+                            self._log(f"✅ Сохранён: {cpath}", "ok")
                             ok_count += 1
                         built = {g["name"] for g in groups}
                         for it in plan_cfg["items"]:

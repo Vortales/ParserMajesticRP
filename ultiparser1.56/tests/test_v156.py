@@ -2251,6 +2251,52 @@ class TestV156DocumentSplit(unittest.TestCase):
             _, _, r, _ = tp.get_charbox(i)
             self.assertLessEqual(r, right_margin + 2.0)
 
+    def test_selective_docx_flat_and_clean(self):
+        """Основная копия — один абзац (куча), clean_ — с абзацами."""
+        m = self.m
+        lines = ["Устав LSPD", "СЕРВЕР: Majestic РП | Memphis",
+                 "Статья 1. Текст один.",
+                 "Статья 2. Ссылка https://forum.majestic-rp.ru/threads/a_b_c.123"]
+        flat = m.build_selective_docx("", lines, flat=True)
+        flat.save("/tmp/_v156_flat.docx")
+        clean = m.build_selective_docx("", lines, flat=False)
+        clean.save("/tmp/_v156_clean.docx", clean=True)
+        import docx as _docx
+        d1 = _docx.Document("/tmp/_v156_flat.docx")
+        d2 = _docx.Document("/tmp/_v156_clean.docx")
+        self.addCleanup(lambda: [Path(x).unlink(missing_ok=True)
+                                 for x in ("/tmp/_v156_flat.docx", "/tmp/_v156_clean.docx")])
+        self.assertEqual(len(d1.paragraphs), 1)
+        self.assertGreaterEqual(len(d2.paragraphs), 4)
+        # «_» в ссылках при схлопывании не вычищается.
+        self.assertIn("a_b_c", d1.paragraphs[0].text)
+
+    def test_pdf_paragraphs_split_flat_text(self):
+        m = self.m
+        parts = m._pdf_paragraphs(
+            "Статья 1. Первая. Статья 2. Вторая. Глава II. Третья.")
+        self.assertGreaterEqual(len(parts), 3)
+        self.assertTrue(any(p.startswith("Статья 2.") for p in parts))
+
+    def test_pdf_from_flat_docx_wraps(self):
+        try:
+            import pypdfium2  # noqa: F401
+        except Exception:
+            self.skipTest("pypdfium2 не установлен")
+        m = self.m
+        line = "Статья %d. " + "Очень длинный текст статьи для проверки переноса. " * 8
+        lines = [line % i for i in range(1, 40)]
+        doc = m.build_selective_docx("", lines, flat=True)
+        doc.save("/tmp/_v156_flat_long.docx")
+        out = Path("/tmp/_v156_flat_long.pdf")
+        self.addCleanup(lambda: [Path(x).unlink(missing_ok=True)
+                                 for x in ("/tmp/_v156_flat_long.docx", str(out))])
+        self.assertTrue(m.convert_docx_to_pdf(
+            Path("/tmp/_v156_flat_long.docx"), out, size=5, columns=1, margin_cm=0.8))
+        ov = m.pdf_text_overflow(out, margin_cm=0.8)
+        self.assertIsNotNone(ov)
+        self.assertEqual(ov["overflow"], 0)
+
     def test_limit_mode_none(self):
         m = self.m
         self.assertIn("none", m.PDF_LIMIT_MODES)
