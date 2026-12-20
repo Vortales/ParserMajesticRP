@@ -284,6 +284,7 @@ PDF_ENGINE_DEFAULT = "builtin"   # builtin | word | libreoffice | auto
 PDF_SIZE_MIN = 2.0
 PDF_SIZE_MAX = 12.0
 PDF_AI_PAGE_HINT = 40            # типичный лимит ИИ на один файл
+PDF_PAGE_LIMIT_DEFAULT = 0       # 0 — без лимита страниц
 PDF_LIMIT_MODES = {
     "shrink": "уменьшать кегль",
     "split": "разбивать на части",

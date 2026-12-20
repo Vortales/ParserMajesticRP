@@ -2003,6 +2003,35 @@ class TestV155FlexiblePdf(unittest.TestCase):
     def setUpClass(cls):
         cls.m = _load_parser()
 
+    def test_pdf_page_limit_default_exists(self):
+        # Регрессия: константа использовалась в _pdf_settings_from_config.
+        m = self.m
+        self.assertEqual(m.PDF_PAGE_LIMIT_DEFAULT, 0)
+
+    def test_pdf_settings_from_config_smoke(self):
+        m = self.m
+
+        class _P:
+            def __init__(self, cfg):
+                self._cfg = cfg
+
+            def load_config(self):
+                return dict(self._cfg)
+
+        app = m.App.__new__(m.App)
+        app.project = _P({})
+        cfg = m.App._pdf_settings_from_config(app)
+        self.assertEqual(cfg["page_limit"], 0)
+        self.assertEqual(cfg["limit_mode"], "shrink")
+        self.assertGreaterEqual(cfg["size"], m.PDF_SIZE_MIN)
+
+        app.project = _P({"pdf_page_limit": "abc", "pdf_size": "4,5",
+                          "pdf_limit_mode": "???"})
+        cfg2 = m.App._pdf_settings_from_config(app)
+        self.assertEqual(cfg2["page_limit"], 0)
+        self.assertEqual(cfg2["size"], 4.5)
+        self.assertEqual(cfg2["limit_mode"], "shrink")
+
     def test_parse_pdf_size_accepts_comma_and_dot(self):
         m = self.m
         self.assertEqual(m.parse_pdf_size("4,5"), 4.5)
