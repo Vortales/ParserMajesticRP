@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "auto: up1.25 c1.29 sh1.07 b5 lt0.66 tt0.76 mag1.89 w0.2 al=none par=0 p=proc m3=0 eng=easyocr",
+  "engine": "easyocr",
+  "passes": [
+    "proc"
+  ],
+  "preprocess": {
+    "exif": true,
+    "invert_auto": true,
+    "invert": false,
+    "upscale": 1.25,
+    "contrast": 1.29,
+    "sharpness": 1.07,
+    "median3": false,
+    "border": 5
+  },
+  "easyocr": {
+    "detail": 1,
+    "paragraph": false,
+    "text_threshold": 0.76,
+    "low_text": 0.45,
+    "link_threshold": 0.66,
+    "canvas_size": 2000,
+    "mag_ratio": 1.89,
+    "slope_ths": 0.1,
+    "height_ths": 0.49,
+    "width_ths": 0.2,
+    "decoder": "beamsearch",
+    "beamWidth": 5,
+    "batch_size": 1,
+    "workers": 0,
+    "allowlist": "none",
+    "min_conf": 0.25
+  },
+  "tesseract": {
+    "lang": "rus+eng",
+    "threshold": 150
+  },
+  "calibration": {
+    "score": 0.8504,
+    "images": 4,
+    "attempts": 49,
+    "updated": "2026-12-11T16:21:15"
+  }
+}

@@ -1,0 +1,139 @@
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Scripts\python.exe D:\Users\79528\PycharmProjects\PythonProject1\NewTestParser\ultiparser1.45.py 
+============================================================
+  🚀 ФОРУМ-МЕНЕДЖЕР v1.45.1
+============================================================
+
+🔧 Проверка зависимостей...
+✅ Готово (парсер: lxml)
+  ⚡ CUDA: доступна (NVIDIA GeForce RTX 3060 Laptop GPU) — EasyOCR будет работать на GPU
+
+04:04:02 | INFO    | ============================================================
+04:04:02 | INFO    | СТАРТ СЕАНСА ФОРУМ-МЕНЕДЖЕР v1.45.1
+04:04:02 | INFO    | Python: 3.12.6 | Платформа: Windows-10-10.0.19045-SP0
+04:04:02 | INFO    | Рабочая директория: D:\Users\79528\PycharmProjects\PythonProject1\NewTestParser
+04:04:02 | INFO    | ============================================================
+04:04:04 | INFO    | [UI] [OK] ✅ Состояние восстановлено из сохранённого файла
+04:04:04 | INFO    | [UI] [OK] 💾 Автозагружено 152 разделов из сохранённого файла
+04:04:38 | INFO    | [UI] [INFO] 🌐 Запускаю фоновый браузер для обхода антибота (используются сохранённые cookies, повторный логин не нужен)...
+04:04:38 | INFO    | [UI] [DEBUG] 🌐 Chrome: C:\Program Files\Google\Chrome\Application\chrome.exe  (158.0.8127.108)
+04:04:39 | INFO    | [UI] [DEBUG]   🔌 Авто-драйвер (профиль)
+04:04:40 | INFO    | [UI] [DEBUG]   ✅ Браузер запущен (Авто-драйвер (профиль))
+04:04:47 | INFO    | [UI] [DEBUG]   🍪 В браузер применено cookies: 6/6
+04:04:47 | INFO    | [UI] [OK]   ✅ Сессия в браузере активна, cookies обновлены (10)
+04:04:47 | INFO    | [UI] [OK] ✅ Фоновый браузер-фолбэк готов и будет использоваться при блокировках
+04:04:47 | INFO    | [BROWSER] [READY] Фоновый браузер успешно инициализирован и подключён как фолбэк
+04:04:47 | INFO    | [UI] [DEBUG]     📄 [Выборочный] Загрузка темы с форума: «Постановления Федерального Расследовательского Бюро» [все страницы]...
+04:05:14 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869
+04:05:18 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869 | Длительность: 4.36с | Размер: 340 КБ | Валиден: True
+04:05:18 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869 | 340 КБ
+04:05:46 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-2
+04:05:51 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-2 | Длительность: 5.75с | Размер: 331 КБ | Валиден: True
+04:05:51 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-2 | 331 КБ
+04:05:59 | WARNING | fast: серия блокировок (HTTP 403) — только браузер на 300с
+04:06:16 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-3
+04:06:21 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-3 | Длительность: 4.56с | Размер: 356 КБ | Валиден: True
+04:06:21 | INFO    | cookies обновлены из браузера — быстрый путь восстановлен
+04:06:21 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-3 | 356 КБ
+04:06:37 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-4
+04:06:42 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-4 | Длительность: 4.12с | Размер: 328 КБ | Валиден: True
+04:06:42 | INFO    | cookies обновлены из браузера — быстрый путь восстановлен
+04:06:42 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-4 | 328 КБ
+04:06:58 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-5
+04:07:03 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-5 | Длительность: 5.16с | Размер: 339 КБ | Валиден: True
+04:07:03 | INFO    | cookies обновлены из браузера — быстрый путь восстановлен
+04:07:03 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-5 | 339 КБ
+04:07:22 | INFO    | [BROWSER] [NAVIGATE] Запрос страницы через браузер: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-6
+04:07:26 | INFO    | [BROWSER] [NAVIGATE_DONE] URL: https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-6 | Длительность: 4.25с | Размер: 329 КБ | Валиден: True
+04:07:26 | INFO    | [HTTP] [BROWSER_OK] https://forum.majestic-rp.ru/threads/postanovleniya-federal-nogo-rassledovatel-skogo-byuro.3367869/page-6 | 329 КБ
+04:07:26 | INFO    | [UI] [OK]     📄 [Выборочный] ✅ Страниц обработано: 6 из 6, постов: 119
+04:07:26 | INFO    | [UI] [OK]     💾 [Выборочный] Сохранён каркас .json: D:\Users\79528\PycharmProjects\PythonProject1\NewTestParser\forum.majestic-rp.ru\Результаты\Выборочный\Темы\Постановления Федерального Расследовательского Бюро.json
+  ⚡ [EasyOCR] Модель загружена на GPU: NVIDIA GeForce RTX 3060 Laptop GPU
+  ⚡ [EasyOCR] Модель загружена на GPU: NVIDIA GeForce RTX 3060 Laptop GPU
+04:07:31 | INFO    | [OCR] [SUCCESS] url=https://images.steamusercontent.com/ugc/1831272906396468147/E6E334D0263526973F8681FE42B3087809D24D11/?imw=512&imh=142&ima=fit&impolicy=Letterbox&imcolor=%23000000&letterbox=true | chars=3 | engine=EasyOCR | dur=4.42s
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Lib\site-packages\easyocr\utils.py:221: RuntimeWarning: overflow encountered in scalar add
+  curr.entries[labeling].prTotal += prBlank + prNonBlank
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Lib\site-packages\easyocr\utils.py:248: RuntimeWarning: overflow encountered in scalar add
+  curr.entries[newLabeling].prNonBlank += prNonBlank
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Lib\site-packages\easyocr\utils.py:249: RuntimeWarning: overflow encountered in scalar add
+  curr.entries[newLabeling].prTotal += prNonBlank
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Lib\site-packages\easyocr\utils.py:219: RuntimeWarning: overflow encountered in scalar add
+  curr.entries[labeling].prNonBlank += prNonBlank
+04:07:32 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://media.discordapp.net/attachments/1519411995957526589/1521272834280788120/2.png?ex=6a443b3b&is=6a42e9bb&hm=3295c1311856fc4e8fcfb4a534c5ce667e71a4c20aaf899ee9091942ce5b7399&=&format=webp&quality=lossless&width=495&height=959 | chars=0 | engine=none | dur=0.78s
+04:07:33 | INFO    | [OCR] [SUCCESS] url=https://images-ext-1.discordapp.net/external/l6jbVIvXofaYbnbhimgXZJGc6I81aPkfuLd9fImt3E4/https/i.imgur.com/bQRySpp.jpg?format=webp&width=569&height=779 | chars=382 | engine=EasyOCR | dur=6.41s
+04:07:33 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d6POG.png | chars=0 | engine=none | dur=0.81s
+04:07:34 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d6PSo.png | chars=0 | engine=none | dur=0.89s
+04:07:35 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://s.fotora.ru/697e15e6d55f68a9.jpeg | chars=0 | engine=none | dur=0.66s
+04:07:36 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d6YHi.png | chars=0 | engine=none | dur=0.77s
+04:07:43 | INFO    | [OCR] [SUCCESS] url=https://i.imgur.com/DwjLxRg.jpeg | chars=631 | engine=EasyOCR | dur=6.73s
+04:07:51 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/2GLlLx0jD2UgUt7trLUItMX4P7M1ACnt.jpeg | chars=1144 | engine=EasyOCR | dur=17.64s
+04:07:54 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d69zo.png | chars=0 | engine=none | dur=2.09s
+04:07:55 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d7H8R.png | chars=0 | engine=none | dur=1.44s
+04:07:57 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d7IqL.png | chars=0 | engine=none | dur=1.62s
+04:07:58 | INFO    | [OCR] [SUCCESS] url=https://i.imgur.com/Nqt96or.jpeg | chars=762 | engine=EasyOCR | dur=14.16s
+04:07:59 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d7IqY.png | chars=0 | engine=none | dur=1.91s
+04:07:59 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d7JdX.png | chars=0 | engine=none | dur=1.50s
+04:08:00 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d7Jgz.png | chars=0 | engine=none | dur=1.27s
+04:08:20 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/kmPxPO4h5AYBwE2EUIEWOOYH9KUkciOm.jpeg | chars=1044 | engine=EasyOCR | dur=19.98s
+04:08:21 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://media.discordapp.net/attachments/1397315137370718279/1524770284840685708/document-E01126.jpeg?ex=6a50f47c&is=6a4fa2fc&hm=5512eaab5d6026008af8d860a3057252f3241aa74ac8d77aae312f2acd15d8ab&=&format=webp&width=569&height=779 | chars=0 | engine=none | dur=0.94s
+04:08:22 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d8Aui.png | chars=0 | engine=none | dur=0.94s
+04:08:22 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/P5O2ga4VBcKiC4zrdudGj2Ku2QohT4kS.jpeg | chars=1331 | engine=EasyOCR | dur=21.33s
+04:08:39 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/GFJGrc45vOpj7Rz1fvQkW2397OvIMjlq.jpeg | chars=539 | engine=EasyOCR | dur=16.34s
+04:08:45 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/PfiHpcX14AHRcGxJCZl46WmXYDvC1AN1.jpeg | chars=961 | engine=EasyOCR | dur=22.77s
+04:08:47 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/d9B4R.png | chars=0 | engine=none | dur=1.44s
+04:08:48 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://cdn.discordapp.com/attachments/913430673702920242/1528096010050473994/IMG_7537.jpg?ex=6a5d0dcf&is=6a5bbc4f&hm=2b7c0ca2b06c9e0adca2867b43b2609403b8ecc1d365c09abc53453e9180ccd5& | chars=0 | engine=none | dur=1.50s
+04:08:58 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/KymJnRni1bSzU07jFM3ZooR7E6cHgbGF.jpeg | chars=1095 | engine=EasyOCR | dur=18.78s
+04:09:15 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/xsAlmIGHFov874aLutZ96zXKscMjvAog.jpeg | chars=1209 | engine=EasyOCR | dur=25.94s
+04:09:25 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/NIov7H5fdOiKcsPZK9f4fkJSefoOPv18.jpeg | chars=1224 | engine=EasyOCR | dur=25.62s
+04:09:42 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/TUsmkKBTSXweZOk3NtcwFqma8eHlqi62.jpeg | chars=1207 | engine=EasyOCR | dur=26.72s
+04:09:45 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/bTSlaYcDJcSzpumTgFy0rj1wpKox0cgo.jpeg | chars=1159 | engine=EasyOCR | dur=19.48s
+04:09:53 | INFO    | [OCR] [SUCCESS] url=https://i.imgur.com/rrZhOd1.png | chars=468 | engine=EasyOCR | dur=10.27s
+04:10:10 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/Elm7zi5dZXA5NiPWupxHb4uYjAVXWtZT.jpeg | chars=1213 | engine=EasyOCR | dur=25.03s
+04:10:12 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://s.fotora.ru/09fa3b42b656a709.png | chars=0 | engine=none | dur=1.66s
+04:10:13 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/DhFJpcAIsmI1BDGybMdsNdcBft9jDz0I.jpeg | chars=885 | engine=EasyOCR | dur=18.67s
+04:10:28 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/iWwMhqMdVMRdUSVm6T3LSOleyZtb6Ln1.jpeg | chars=369 | engine=EasyOCR | dur=14.92s
+04:10:34 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/APDIf0vUg7rd8z7m7Zid4W012ViRxJD8.jpeg | chars=990 | engine=EasyOCR | dur=21.69s
+04:10:42 | INFO    | [OCR] [SUCCESS] url=https://sun9-48.vkuserphoto.ru/s/v1/ig2/9Xlyk8RcPt2P9WBUesiCPmRt0Qahb6msf04BaDlNT3Wy2ROt4-3AI_6BzHoIa6GjLxJP2wky1VVv3woxeLYOQMBx.jpg?quality=95&as=32x44,48x66,72x99,108x148,160x219,240x329,360x493,480x658,540x740,640x877,720x986,1080x1479,1280x1753,1440x1973,1460x2000&from=bu&u=Ejkjtmx2dQHaybz0AlwWwAYr5EcM9Vc96XLKcvWbNC8&cs=1460x0 | chars=594 | engine=EasyOCR | dur=12.69s
+04:10:52 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/8ywXYTbu8LSRMTbCNMBo7RPOy4d6b2Ii.jpeg | chars=982 | engine=EasyOCR | dur=17.38s
+04:11:01 | INFO    | [OCR] [SUCCESS] url=https://sun9-76.vkuserphoto.ru/s/v1/ig2/5AKykO7bf9a9VJyFvML-iMP5D2fRVjIxh5JCtCCcxIF9Q5LHdn6t4kXJZwKxQBmTw-o_3_NfR5dkQUITGnDU4mqW.jpg?quality=95&as=32x44,48x66,72x99,108x148,160x219,240x329,360x493,480x658,540x740,640x877,720x986,1080x1479,1280x1753,1440x1973,1460x2000&from=bu&u=_XixSmRPksxNsRrVI7AgL523A2GOSLSplZjoSuj2gsU&cs=1460x0 | chars=228 | engine=EasyOCR | dur=18.67s
+04:11:12 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/C3wRmeM0vXjPeTpoWtjvGXcLIyqNZWH3.jpeg | chars=445 | engine=EasyOCR | dur=9.58s
+04:11:19 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/m9egIl73B8tvYT9WjQDzTI009l2pqwHy.jpeg | chars=1312 | engine=EasyOCR | dur=26.00s
+04:11:26 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/dMuSyDSZKVVLPLv1OPkcFXUpqJcDPihS.jpeg | chars=451 | engine=EasyOCR | dur=13.88s
+04:11:38 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/eYsnaU9q4E2uIhBGhqd0Zrcb1BQZqzdD.jpeg | chars=621 | engine=EasyOCR | dur=18.72s
+04:11:39 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/gYEwyfCFyLpnxN4sz53g0QQELQPsaYjH.jpeg | chars=483 | engine=EasyOCR | dur=11.83s
+04:12:00 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/kTe1QPVwg6b2VYlTp1tcfuFfR9vMFur5.jpeg | chars=610 | engine=EasyOCR | dur=19.94s
+04:12:02 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/eDNSj.png | chars=0 | engine=none | dur=2.12s
+04:12:02 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/vvRJIYvJHnAUUtZTNL0oYQxwjaxwQqIu.jpeg | chars=916 | engine=EasyOCR | dur=23.27s
+04:12:19 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/Dob4o0NyLsz86v4KZmkT5LxJLOmhLON8.jpeg | chars=451 | engine=EasyOCR | dur=14.47s
+04:12:32 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/otU5Jgyvy8aqbPols2hWdp9ro1FAEbCw.jpeg | chars=630 | engine=EasyOCR | dur=27.67s
+04:12:41 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/eDgBrb2DYdoQ0l5xTpSE6J4yI67x990e.jpeg | chars=906 | engine=EasyOCR | dur=20.70s
+04:12:55 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/b3OpLYaU6G6KwDXzSdyCCSwzuzrxcFPM.jpeg | chars=932 | engine=EasyOCR | dur=21.50s
+04:13:08 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/OAH28wIE5IYKS3ncZmnYZGHbveAoZjOO.jpeg | chars=974 | engine=EasyOCR | dur=25.08s
+04:13:20 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/tjt6Oun3gDmTexj4ktzTJxLAmHpJHiGN.jpeg | chars=1201 | engine=EasyOCR | dur=24.52s
+04:13:36 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/FzKbfARhqOPx7I5T45FTyoNYRtbgkjvc.jpeg | chars=1234 | engine=EasyOCR | dur=27.61s
+04:13:52 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/iUIZhiS9fAmIKP0oemszM9vPi25y2Jxz.jpeg | chars=1337 | engine=EasyOCR | dur=31.44s
+04:14:06 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/rKA3VgOSFiRotgZI8p94JZAHZrAmNPJz.jpeg | chars=1117 | engine=EasyOCR | dur=29.41s
+D:\Users\79528\PycharmProjects\PythonProject1\.venv\Lib\site-packages\torch\nn\modules\rnn.py:1141: UserWarning: RNN module weights are not part of single contiguous chunk of memory. This means they need to be compacted at every call, possibly greatly increasing memory usage. To compact weights again call flatten_parameters(). (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\pytorch\aten\src\ATen\native\cudnn\RNN.cpp:1480.)
+  result = _VF.lstm(
+04:14:24 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/Rm4ZyNJ1vIcAFThER4nbR75YHWWtisxB.jpeg | chars=1339 | engine=EasyOCR | dur=30.36s
+04:14:29 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/rPJDEEPqOndo8tvFjkAHzCtpGdwr9Pyq.jpeg | chars=893 | engine=EasyOCR | dur=22.34s
+04:14:41 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/JLq1xA4SOHIHT3UO9rw9595iqaAK6aU4.jpeg | chars=915 | engine=EasyOCR | dur=16.61s
+04:14:56 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/k9rLekZ3lbhcdmDtavDNyOGmMpgMYCJL.jpeg | chars=1261 | engine=EasyOCR | dur=26.08s
+04:15:08 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/0razpaND8kAgpfLpFIDzwcto7Z5YyNZI.jpeg | chars=1341 | engine=EasyOCR | dur=26.84s
+04:15:24 | INFO    | [OCR] [SUCCESS] url=https://i.imgur.com/5MW2AP7.jpeg | chars=1275 | engine=EasyOCR | dur=27.14s
+04:15:34 | INFO    | [OCR] [SUCCESS] url=https://i.imgur.com/5or2Nna.jpeg | chars=1165 | engine=EasyOCR | dur=24.28s
+04:15:54 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/GnmjUZEJDLmEfD8iPxmQA0E6b5Kj9vgn.jpeg | chars=1039 | engine=EasyOCR | dur=28.75s
+04:15:55 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/SEQIwXObjLKkF80dxndyhrw6CPYgKko1.jpeg | chars=1060 | engine=EasyOCR | dur=19.58s
+04:15:55 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://media.discordapp.net/attachments/1482410532253204542/1543107203802734622/4bc99a1947e31834.jpeg?ex=6a93aa12&is=6a925892&hm=541499844fe46ad3bd67556e2f1a806d58bee9bb2d3d55e34e2ecccd57222ada&=&format=webp&width=748&height=1024 | chars=0 | engine=none | dur=1.05s
+04:15:56 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/eMSf9s.jpg | chars=0 | engine=none | dur=1.02s
+04:15:56 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/eMSgDs.jpg | chars=0 | engine=none | dur=0.97s
+04:15:57 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/eMSgGs.jpg | chars=0 | engine=none | dur=0.91s
+04:15:57 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://i.yapx.ru/eMSgLs.jpg | chars=0 | engine=none | dur=1.12s
+04:15:59 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://media.discordapp.net/attachments/1544950341760581682/1548262416830308412/ad0f961c-952f-45fb-a881-27a0206c72f2.png?ex=6aa66b3d&is=6aa519bd&hm=6045cc7139ec800d5d11d3a93207e3777639f02f5dc16e5d2c3cd1d08d80e8bd&=&format=webp&quality=lossless&width=748&height=1024 | chars=0 | engine=none | dur=2.52s
+04:16:01 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://media.discordapp.net/attachments/1482410532253204542/1548555217300234320/document-FF4C85.jpeg?ex=6aa77bee&is=6aa62a6e&hm=41e64802f380b7481e42308c3bca45f3de70d56713458875165ad0f155a0a4bf&=&format=webp&width=748&height=1024 | chars=0 | engine=none | dur=4.27s
+04:16:11 | INFO    | [OCR] [SUCCESS] url=https://cdn.docossum.com/documents/SierF9JEf3nI5Wi9N2RySuctl1Da2a6C.jpeg | chars=480 | engine=EasyOCR | dur=10.55s
+04:16:13 | INFO    | [OCR] [DOWNLOAD_FAILED] url=https://images-ext-1.discordapp.net/external/8lWfCytn5xaWZOsNyIUX6abl29pH6AeOYDClaJYnOgM/https/i.ibb.co/jvX46d3x/image.jpg?format=webp&width=748&height=1024 | chars=0 | engine=none | dur=11.48s
+04:16:20 | INFO    | [OCR] [SUCCESS] url=https://s6.iimage.su/s/04/gNgw9bSxbvmAklWGM8FlePChoiXsJfGJuvBbYcMm1.jpg | chars=52 | engine=EasyOCR | dur=8.42s
+04:16:20 | INFO    | [OCR] [SUCCESS] url=https://s6.iimage.su/s/04/gUpKkBPx1phErPrgdRsAAH5YIzg1VYAwqGb9pgcAz.jpg | chars=52 | engine=EasyOCR | dur=6.55s
+04:16:20 | INFO    | [OCR] [CONTENT_DEDUP_HIT] url=https://s6.iimage.su/s/07/gzGugd5xEEWr6m1G7UWoPjSKaMYQdfU7eetcSFXvP.jpg | chars=52 | engine=none | dur=0.00s
+04:16:20 | INFO    | [OCR] [CONTENT_DEDUP_HIT] url=https://s6.iimage.su/s/09/go2Uc2YxcF54s6etkUs2qDSvImWV7BImhrIp24jYn.jpg | chars=52 | engine=none | dur=0.00s
+04:16:36 | INFO    | [OCR] [SUCCESS] url=https://i.ibb.co/B5s6NMxT/image.jpg | chars=216 | engine=EasyOCR | dur=14.97s
