@@ -109,20 +109,20 @@
  "document_plan": {
   "items": [
    {
-    "name": "Los-Santos Police Department - устав - для IAD",
+    "name": "Устав LSPD",
     "match": [
      "устав департамента полиции"
     ]
    },
    {
-    "name": "Sheriff Department - устав - для IAD",
+    "name": "Устав LSCSD",
     "match": [
      "устав",
      "sheriff"
     ]
    },
    {
-    "name": "Government - Прокуратура - Регламент подачи обращений в Офис Генерального прокурора штата San-Andreas - для ОГП-IB",
+    "name": "Регламент ОГП",
     "match": [
      "регламент подачи обращений"
     ],
@@ -134,14 +134,14 @@
     ]
    },
    {
-    "name": "Federal Investigation Bureau - устав - для ID",
+    "name": "Устав FIB",
     "match": [
      "устав",
      "federal investigation bureau"
     ]
    },
    {
-    "name": "Government - Законодательная база",
+    "name": "Законодательная база",
     "section": [
      "законодательная база"
     ],

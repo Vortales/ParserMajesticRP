@@ -2109,12 +2109,8 @@ class TestV156DocumentSplit(unittest.TestCase):
         m = self.m
         plan = m.normalize_document_plan(m.DOCUMENT_PLAN_DEFAULT)
         names = [it["name"] for it in plan["items"]]
-        self.assertEqual(len(names), 5)
-        self.assertIn("Los-Santos Police Department - устав - для IAD", names)
-        self.assertIn("Sheriff Department - устав - для IAD", names)
-        self.assertTrue(any("Регламент подачи обращений" in n for n in names))
-        self.assertIn("Federal Investigation Bureau - устав - для ID", names)
-        self.assertIn("Government - Законодательная база", names)
+        self.assertEqual(names, ["Устав LSPD", "Устав LSCSD", "Регламент ОГП",
+                                 "Устав FIB", "Законодательная база"])
 
     def test_plan_from_config_fallback(self):
         m = self.m
@@ -2148,16 +2144,15 @@ class TestV156DocumentSplit(unittest.TestCase):
         groups, rest = m.group_threads_into_documents(
             self._threads(), m.DOCUMENT_PLAN_DEFAULT, "Majestic РП | Memphis")
         by_name = {g["name"]: [t["url"] for t in g["threads"]] for g in groups}
-        self.assertEqual(by_name["Los-Santos Police Department - устав - для IAD"], ["u1"])
-        self.assertEqual(by_name["Sheriff Department - устав - для IAD"], ["u2"])
-        self.assertEqual(by_name["Federal Investigation Bureau - устав - для ID"], ["u4"])
-        zb = by_name["Government - Законодательная база"]
+        self.assertEqual(by_name["Устав LSPD"], ["u1"])
+        self.assertEqual(by_name["Устав LSCSD"], ["u2"])
+        self.assertEqual(by_name["Устав FIB"], ["u4"])
+        zb = by_name["Законодательная база"]
         self.assertIn("u5", zb)
         self.assertIn("u6", zb)
         self.assertNotIn("u7", zb)           # отменённые игнорируются
         self.assertEqual([t["url"] for t in rest], ["u7"])
-        self.assertTrue(any("Регламент подачи обращений" in n for n in by_name))
-        self.assertEqual(by_name[[n for n in by_name if "Регламент" in n][0]], ["u3"])
+        self.assertEqual(by_name["Регламент ОГП"], ["u3"])
 
     def test_rest_name_creates_extra_document(self):
         m = self.m
@@ -2185,6 +2180,27 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertFalse(m.thread_matches_document(
             {"title": "Закон о полиции", "section": "Отмененные законопроекты",
              "section_path": "Government / Законодательная база / Отмененные законопроекты"}, zb))
+
+    def test_build_section_paths_keys_by_id(self):
+        m = self.m
+        root = m.Node("u0", "Majestic РП | Memphis")
+        gov = m.Node("u1", "Government")
+        zb = m.Node("u2", "Законодательная база")
+        root.children = [gov]
+        gov.children = [zb]
+        paths = m.build_section_paths([root])
+        self.assertEqual(paths[id(zb)][-1], "Законодательная база")
+        self.assertEqual(paths[id(zb)], ("Majestic РП | Memphis", "Government",
+                                         "Законодательная база"))
+        # ключи — id(node), а не iid дерева (регрессия: раздел всегда пустой)
+        self.assertIn(id(zb), paths)
+        self.assertNotIn("THR::1::2", paths)
+
+    def test_collect_uses_node_id_for_section(self):
+        # регрессия: section_paths.get(parent_iid) давал пустой раздел
+        import inspect
+        src = inspect.getsource(self.m.App._collect_checked_threads)
+        self.assertIn("section_paths.get(id(node))", src)
 
     def test_split_mode_constants(self):
         m = self.m

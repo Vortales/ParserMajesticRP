@@ -291,17 +291,16 @@ DOCUMENTS_MODE_SPLIT = "split"     # отдельный .docx/.pdf/.enc на к�
 DOCUMENTS_DIRNAME = "Документы"
 DOCUMENT_PLAN_DEFAULT = {
     "items": [
-        {"name": "Los-Santos Police Department - устав - для IAD",
+        {"name": "Устав LSPD",
          "match": ["устав департамента полиции"]},
-        {"name": "Sheriff Department - устав - для IAD",
+        {"name": "Устав LSCSD",
          "match": ["устав", "sheriff"]},
-        {"name": "Government - Прокуратура - Регламент подачи обращений "
-                 "в Офис Генерального прокурора штата San-Andreas - для ОГП-IB",
+        {"name": "Регламент ОГП",
          "match": ["регламент подачи обращений"],
          "section": ["прокуратура"], "exclude": ["отменен"]},
-        {"name": "Federal Investigation Bureau - устав - для ID",
+        {"name": "Устав FIB",
          "match": ["устав", "federal investigation bureau"]},
-        {"name": "Government - Законодательная база",
+        {"name": "Законодательная база",
          "section": ["законодательная база"], "exclude": ["отменен"]},
     ],
     "rest_name": "",
@@ -5147,6 +5146,25 @@ def thread_matches_document(thread: dict, item: dict, section: str = "") -> bool
         return False
     # пункт без единого критерия не должен «съедать» все темы
     return bool(wanted or sections)
+
+
+def build_section_paths(root_nodes) -> dict:
+    """v1.56: id(node) -> заголовки от корня до узла включительно.
+
+    Ключ — именно ``id(node)``: раньше в _collect_checked_threads путь искали
+    по iid дерева, из-за чего раздел всегда был пустым и документы, привязанные
+    к разделу (Законодательная база, Регламент ОГП), не собирались.
+    """
+    out = {}
+    def walk(node, path):
+        title = getattr(node, "title", "") or ""
+        titles = path + ((title,) if title else ())
+        out[id(node)] = titles
+        for child in getattr(node, "children", []) or []:
+            walk(child, titles)
+    for n in root_nodes or []:
+        walk(n, ())
+    return out
 
 
 def group_threads_into_documents(threads, plan, server_title: str = ""):
@@ -17585,18 +17603,9 @@ class App(tk.Tk):
         result = []
         seen = set()
 
-        target_node_ids = set()
-        section_paths = {}
-
-        def collect_ids(node: Node, path=()):
-            target_node_ids.add(id(node))
-            titles = path + ((node.title,) if getattr(node, "title", "") else ())
-            section_paths[id(node)] = titles
-            for c in node.children:
-                collect_ids(c, titles)
-
-        for root_node in mark_nodes:
-            collect_ids(root_node)
+        # v1.56: ключ — id(node), как и при поиске ниже.
+        section_paths = build_section_paths(mark_nodes)
+        target_node_ids = set(section_paths)
 
         for thr_iid, thr_var in self._thread_checks.items():
             if not thr_var.get():
@@ -17628,7 +17637,7 @@ class App(tk.Tk):
                 )
             ).rstrip("/")
 
-            sec_titles = section_paths.get(parent_iid) or ()
+            sec_titles = section_paths.get(id(node)) or ()
             result.append({
                 "title": t.get("title", ""),
                 "url": clean_url,
