@@ -2202,6 +2202,32 @@ class TestV156DocumentSplit(unittest.TestCase):
         src = inspect.getsource(self.m.App._collect_checked_threads)
         self.assertIn("section_paths.get(id(node))", src)
 
+    def test_prompt_only_in_zakonodatelnaya_baza(self):
+        m = self.m
+        plan = m.normalize_document_plan(m.DOCUMENT_PLAN_DEFAULT)
+        with_prompt = [it["name"] for it in plan["items"] if it["prompt"]]
+        self.assertEqual(with_prompt, ["Законодательная база"])
+
+        groups, _ = m.group_threads_into_documents(
+            self._threads(), m.DOCUMENT_PLAN_DEFAULT, "Memphis")
+        flags = {g["name"]: g["prompt"] for g in groups}
+        self.assertTrue(flags["Законодательная база"])
+        self.assertFalse(flags["Устав LSPD"])
+        self.assertFalse(flags["Устав LSCSD"])
+        self.assertFalse(flags["Устав FIB"])
+        self.assertFalse(flags["Регламент ОГП"])
+
+    def test_docx_without_prompt_has_no_prompt_text(self):
+        m = self.m
+        lines = ["ЗАГОЛОВОК", "СЕРВЕР: Memphis", "", "Статья 1. Текст закона."]
+        plain = Path("/tmp/_v156_plain.docx")
+        withp = Path("/tmp/_v156_prompt.docx")
+        m.build_selective_docx("", lines).save(plain)
+        m.build_selective_docx("ПРОМТ-МАРКЕР-123", lines).save(withp)
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (plain, withp)])
+        self.assertNotIn("ПРОМТ-МАРКЕР-123", m.extract_text_from_docx(plain))
+        self.assertIn("ПРОМТ-МАРКЕР-123", m.extract_text_from_docx(withp))
+
     def test_split_mode_constants(self):
         m = self.m
         self.assertEqual(m.DOCUMENTS_MODE_SPLIT, "split")

@@ -300,7 +300,7 @@ DOCUMENT_PLAN_DEFAULT = {
          "section": ["прокуратура"], "exclude": ["отменен"]},
         {"name": "Устав FIB",
          "match": ["устав", "federal investigation bureau"]},
-        {"name": "Законодательная база",
+        {"name": "Законодательная база", "prompt": True,
          "section": ["законодательная база"], "exclude": ["отменен"]},
     ],
     "rest_name": "",
@@ -5113,6 +5113,9 @@ def normalize_document_plan(raw) -> dict:
             "section": _doc_list(it.get("section")),
             "exclude": _doc_list(it.get("exclude")),
             "encrypt": bool(it.get("encrypt", True)),
+            # v1.56: промт кладём только в документы с prompt=true
+            # (по умолчанию — «Законодательная база»).
+            "prompt": bool(it.get("prompt", False)),
         })
     return {
         "items": items,
@@ -5174,7 +5177,8 @@ def group_threads_into_documents(threads, plan, server_title: str = ""):
     rest — темы, не подошедшие ни под один пункт.
     """
     plan = normalize_document_plan(plan)
-    groups = [{"name": it["name"], "threads": [], "encrypt": it["encrypt"]}
+    groups = [{"name": it["name"], "threads": [], "encrypt": it["encrypt"],
+               "prompt": it.get("prompt", False)}
               for it in plan["items"]]
     rest = []
     for t in (threads or []):
@@ -5193,7 +5197,8 @@ def group_threads_into_documents(threads, plan, server_title: str = ""):
             name = name.format(server=server_title)
         except Exception:
             pass
-        result.append({"name": name, "threads": rest, "encrypt": True})
+        result.append({"name": name, "threads": rest, "encrypt": True,
+                       "prompt": False})
     return result, rest
 
 
@@ -17027,6 +17032,8 @@ class App(tk.Tk):
                 if docs_mode not in (DOCUMENTS_MODE_SINGLE, DOCUMENTS_MODE_SPLIT):
                     docs_mode = DOCUMENTS_MODE_SINGLE
                 plan_cfg = document_plan_from_config(cfg)
+                # v1.56: промт в «Общие правила» (по умолчанию — да).
+                prompt_in_common = bool(cfg.get("prompt_in_common", True))
                 self._abbreviations = cfg.get("abbreviations", {})
                 self._telegraph = cfg.get("telegraph_replacements", {})
                 self._topic_filters = cfg.get("topic_filters", [])
@@ -17050,12 +17057,15 @@ class App(tk.Tk):
                     s_common = em.step_added(s_docx, "Общие правила.docx", "📄")
                     em.step_state(s_common, "running")
                     common_path = common_dir / "Общие правила.docx"
-                    common_doc = build_common_docx(prompt_text, general_lines)
+                    common_doc = build_common_docx(
+                        prompt_text if prompt_in_common else "", general_lines)
                     common_doc.save(common_path)
                     self._log(f"✅ Сохранён: {common_path}", "ok")
                     # v1.27: чистая копия без форматирования (без ^p^p->^p и ^p->" ").
                     clean_common_path = common_dir / "clean_Общие правила.docx"
-                    build_common_docx(prompt_text, general_lines, flat=False).save(clean_common_path, clean=True)
+                    build_common_docx(
+                        prompt_text if prompt_in_common else "", general_lines,
+                        flat=False).save(clean_common_path, clean=True)
                     self._log(f"✅ Сохранён clean: {clean_common_path}", "ok")
                     em.step_state(s_common, "done")
                     ok_count += 1
@@ -17082,7 +17092,9 @@ class App(tk.Tk):
                             # v1.54: аудит целостности по каждому документу.
                             check_and_report_integrity(g_lines, g["name"])
                             header = [g["name"], f"СЕРВЕР: {sn.title}", ""]
-                            doc = build_selective_docx(prompt_text, header + g_lines)
+                            # v1.56: промт — только в «Законодательную базу».
+                            g_prompt = prompt_text if g.get("prompt") else ""
+                            doc = build_selective_docx(g_prompt, header + g_lines)
                             gpath = docs_dir / (safe_name(g["name"]) + ".docx")
                             doc.save(gpath)
                             self._log(
