@@ -107,6 +107,7 @@
   "pdf_limit_mode": "shrink",
   "documents_mode": "split",
   "doc_markup": true,
+  "prompts_archive": true,
   "document_plan": {
     "items": [
       {

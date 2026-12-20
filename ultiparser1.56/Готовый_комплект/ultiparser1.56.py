@@ -6159,6 +6159,130 @@ def encrypt_file_with_tool(src_path: Path, enc_path: Path) -> bool:
     return True
 
 
+# ── v1.56: архив prompts (как prompts.7z) ───────────────────────────────────
+PROMPTS_ARCHIVE_MAP = {
+    "законодательная база": ("ПРОМТ", "ЗБ"),
+    "регламент огп": ("РЕГЛАМЕНТ ОГП", "РОГП"),
+    "устав fib": ("УСТАВ FIB", "УFIB"),
+    "устав lscsd": ("УСТАВ LSCSD", "УLSCSD"),
+    "устав lspd": ("УСТАВ LSPD", "УLSPD"),
+}
+
+
+def prompts_folder_names(doc_name: str) -> tuple:
+    """Имя документа -> (папка в архиве, короткое имя .enc)."""
+    key = re.sub(r"\s+", " ", str(doc_name or "")).strip().lower().replace("ё", "е")
+    if key in PROMPTS_ARCHIVE_MAP:
+        return PROMPTS_ARCHIVE_MAP[key]
+    words = [w for w in re.split(r"\s+", str(doc_name or "").strip()) if w]
+    if not words:
+        return "ДОК", "ДОК"
+    folder = " ".join(words).upper()
+    if len(words) > 1 and words[0].lower().startswith("устав"):
+        short = "У" + words[-1].upper()
+    else:
+        short = "".join(w[0] for w in words).upper() or "ДОК"
+    return folder, short
+
+
+def collect_prompts_entries(out_dir, server_titles) -> list:
+    """Список (путь внутри архива, файл .enc) в структуре prompts.7z."""
+    out_dir = Path(out_dir)
+    entries = []
+    for title in server_titles or []:
+        docs_dir = out_dir / "Серверы" / (safe_name(title) or "server") / DOCUMENTS_DIRNAME
+        if not docs_dir.is_dir():
+            continue
+        zb_enc = None
+        for docx in sorted(docs_dir.glob("*.docx")):
+            if docx.name.startswith("clean_"):
+                continue
+            enc = docx.with_suffix(".enc")
+            if not enc.is_file():
+                continue
+            folder, short = prompts_folder_names(docx.stem)
+            entries.append((f"prompts/{title}/{folder}/{short}.enc", enc))
+            if docx.stem.strip().lower().startswith("законодательная база"):
+                zb_enc = enc
+        if zb_enc is not None:
+            entries.append((f"prompts/{title}_ПРОМТ.pdfenc", zb_enc))
+    return entries
+
+
+def _find_7z_exe():
+    import shutil as _shutil
+    for name in ("7z", "7za", "7z.exe", "7za.exe"):
+        path = _shutil.which(name)
+        if path:
+            return path
+    if platform.system() == "Windows":
+        for cand in (r"C:\Program Files\7-Zip\7z.exe",
+                     r"C:\Program Files (x86)\7-Zip\7z.exe"):
+            if Path(cand).is_file():
+                return cand
+    return None
+
+
+def build_prompts_archive(out_dir, server_titles) -> Path | None:
+    """Собирает <Результаты>/prompts.7z со структурой prompts.7z.
+
+    Порядок движков: py7zr -> 7z.exe -> ZIP (prompts.zip), чтобы архив
+    появился даже без 7-Zip.
+    """
+    out_dir = Path(out_dir)
+    entries = collect_prompts_entries(out_dir, server_titles)
+    if not entries:
+        return None
+
+    target = out_dir / "prompts.7z"
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+    try:
+        import py7zr  # type: ignore
+        with py7zr.SevenZipFile(target, "w") as z:
+            for arc, src in entries:
+                z.write(src, arc)
+        return target
+    except Exception as e:
+        get_logger().warning(f"prompts.7z: py7zr недоступен ({e})")
+
+    exe = _find_7z_exe()
+    if exe:
+        import subprocess
+        import tempfile
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                for arc, src in entries:
+                    dst = tmp / arc
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(Path(src).read_bytes())
+                subprocess.run([exe, "a", "-t7z", "-bso0", "-bsp0",
+                                str(target.resolve()), "prompts"],
+                               cwd=str(tmp), check=True, timeout=600)
+            if target.is_file():
+                return target
+        except Exception as e:
+            get_logger().warning(f"prompts.7z: 7z.exe не сработал ({e})")
+
+    # Fallback: обычный ZIP, чтобы архив всё равно появился.
+    import zipfile
+    zip_path = out_dir / "prompts.zip"
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for arc, src in entries:
+                z.write(src, arc)
+        return zip_path
+    except Exception as e:
+        get_logger().error(f"prompts.zip: {e}")
+        return None
+
+
 class Project:
     def __init__(self, root_url: str):
         host = urlparse(root_url).netloc or "forum"
@@ -16459,6 +16583,29 @@ class App(tk.Tk):
 
                 em.step_state(doc_step, "done")
                 ok_count += 1
+
+            # v1.56: архив prompts со структурой prompts.7z.
+            try:
+                _arc_on = bool(self.project.load_config().get("prompts_archive", True))
+            except Exception:
+                _arc_on = True
+            try:
+                arc = build_prompts_archive(
+                    out_dir, [getattr(sn, "title", "") for sn in selected_servers]
+                ) if _arc_on else None
+                if not _arc_on:
+                    self._log("ℹ Архив prompts отключён (prompts_archive: false)", "info")
+                elif arc is not None:
+                    if arc.suffix == ".7z":
+                        self._log(f"📦 Архив: {arc} ({arc.stat().st_size // 1024} КБ)", "ok")
+                    else:
+                        self._log(
+                            f"📦 Архив: {arc} — 7z недоступен (pip install py7zr), "
+                            f"собран ZIP с той же структурой", "warn")
+                else:
+                    self._log("ℹ Архив prompts не собран: нет .enc файлов", "info")
+            except Exception as e:
+                self._log(f"⚠ Архив prompts: {e}", "warn")
 
             dt = time.monotonic() - t0
             if err_count == 0:

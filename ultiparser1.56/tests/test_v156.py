@@ -2310,6 +2310,52 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertIsNotNone(ov)
         self.assertEqual(ov["overflow"], 0)
 
+    def test_prompts_folder_names(self):
+        m = self.m
+        self.assertEqual(m.prompts_folder_names("Законодательная база"), ("ПРОМТ", "ЗБ"))
+        self.assertEqual(m.prompts_folder_names("Регламент ОГП"), ("РЕГЛАМЕНТ ОГП", "РОГП"))
+        self.assertEqual(m.prompts_folder_names("Устав FIB"), ("УСТАВ FIB", "УFIB"))
+        self.assertEqual(m.prompts_folder_names("Устав NG"), ("УСТАВ NG", "УNG"))
+
+    def test_prompts_archive_layout(self):
+        """Этап 4: prompts.7z со структурой prompts.7z."""
+        import tempfile
+        import zipfile
+        m = self.m
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            docs = root / "Серверы" / "Memphis" / "Документы"
+            docs.mkdir(parents=True)
+            for n in ("Законодательная база", "Устав LSPD", "Устав LSCSD",
+                      "Устав FIB", "Регламент ОГП"):
+                (docs / (n + ".docx")).write_bytes(b"docx")
+                (docs / (n + ".enc")).write_bytes(b"enc:" + n.encode())
+            (docs / "clean_Устав LSPD.docx").write_bytes(b"x")
+
+            names = [a for a, _ in m.collect_prompts_entries(root, ["Memphis"])]
+            self.assertIn("prompts/Memphis/ПРОМТ/ЗБ.enc", names)
+            self.assertIn("prompts/Memphis/РЕГЛАМЕНТ ОГП/РОГП.enc", names)
+            self.assertIn("prompts/Memphis/УСТАВ FIB/УFIB.enc", names)
+            self.assertIn("prompts/Memphis/УСТАВ LSCSD/УLSCSD.enc", names)
+            self.assertIn("prompts/Memphis/УСТАВ LSPD/УLSPD.enc", names)
+            self.assertIn("prompts/Memphis_ПРОМТ.pdfenc", names)
+            self.assertFalse(any("clean_" in n for n in names))
+
+            arc = m.build_prompts_archive(root, ["Memphis"])
+            self.assertIsNotNone(arc)
+            self.assertTrue(arc.is_file())
+            if arc.suffix == ".7z":
+                try:
+                    import py7zr
+                except Exception:
+                    return
+                with py7zr.SevenZipFile(arc) as z:
+                    got = set(z.getnames())
+            else:
+                with zipfile.ZipFile(arc) as z:
+                    got = set(z.namelist())
+            self.assertEqual(got, set(names))
+
     def test_document_markup(self):
         m = self.m
         out = m.markup_document_lines([
