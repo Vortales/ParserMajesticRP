@@ -34,7 +34,8 @@ Orlando  (4 документа):
   documents_mode  = "split"   — отдельный файл на каждый документ
   pdf_size        = 5.0       — читаемый кегль
   pdf_page_limit  = 40        — лимит страниц ИИ, кегль подбирается автоматически
-  pdf_limit_mode  = "shrink"
+  pdf_limit_mode  = "shrink"   — варианты: shrink / split / none
+                                 («ничего не делать» — кегль как задан)
   stage3_mode     = "web"
   prompt_path     = "promt.txt"
 

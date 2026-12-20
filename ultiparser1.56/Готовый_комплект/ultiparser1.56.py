@@ -308,6 +308,7 @@ DOCUMENT_PLAN_DEFAULT = {
 PDF_LIMIT_MODES = {
     "shrink": "уменьшать кегль",
     "split": "разбивать на части",
+    "none": "ничего не делать",
 }
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -5128,7 +5129,19 @@ def document_plan_from_config(cfg: dict) -> dict:
     raw = (cfg or {}).get("document_plan")
     plan = normalize_document_plan(raw)
     if not plan["items"]:
-        plan = normalize_document_plan(DOCUMENT_PLAN_DEFAULT)
+        return normalize_document_plan(DOCUMENT_PLAN_DEFAULT)
+    # v1.56: если в пользовательском плане нет ключа prompt (старый конфиг),
+    # берём флаг из встроенного плана по имени — иначе ЗБ остаётся без промта.
+    defaults = {it["name"]: it for it in
+                normalize_document_plan(DOCUMENT_PLAN_DEFAULT)["items"]}
+    raw_items = {}
+    if isinstance(raw, dict):
+        for it in raw.get("items") or []:
+            if isinstance(it, dict):
+                raw_items[str(it.get("name") or "").strip()] = it
+    for it in plan["items"]:
+        if "prompt" not in raw_items.get(it["name"], {}):
+            it["prompt"] = bool(defaults.get(it["name"], {}).get("prompt", False))
     return plan
 
 
@@ -5655,6 +5668,45 @@ def pdf_page_count(path):
         return max(counts) if counts else None
     except Exception:
         return None
+
+
+def pdf_text_overflow(path, margin_cm=None, step: int = 5):
+    """v1.56: проверяет, что строки PDF не выходят за правое поле.
+
+    Возвращает {'pages', 'max_x', 'limit', 'overflow'} или None, если
+    pypdfium2 недоступен. Считаем каждый step-й символ, чтобы не тормозить.
+    """
+    try:
+        import pypdfium2 as pdfium  # type: ignore
+        from reportlab.lib.units import cm  # type: ignore
+    except Exception:
+        return None
+    m = float(DOC_MARGIN if margin_cm is None else margin_cm) * cm
+    pages = 0
+    max_x = 0.0
+    limit = 0.0
+    overflow = 0
+    try:
+        doc = pdfium.PdfDocument(str(path))
+        pages = len(doc)
+        for pi in range(pages):
+            page = doc[pi]
+            width, _ = page.get_size()
+            limit = max(limit, width - m)
+            tp = page.get_textpage()
+            n = tp.count_chars()
+            for i in range(0, n, step):
+                try:
+                    _, _, right, _ = tp.get_charbox(i)
+                except Exception:
+                    continue
+                if right > max_x:
+                    max_x = right
+                if right > width - m + 2.0:
+                    overflow += 1
+    except Exception:
+        return None
+    return {"pages": pages, "max_x": max_x, "limit": limit, "overflow": overflow}
 
 
 def parse_pdf_size(value, default=None):
@@ -14719,16 +14771,30 @@ class App(tk.Tk):
             return ""
 
         p = Path(prompt_path)
+        # v1.56: относительный путь ищем и от папки программы, а не только от CWD.
+        candidates = [p]
+        if not p.is_absolute():
+            candidates.append(Path(SERVERS_ROOT) / p)
 
-        try:
-            return p.read_text(encoding="utf-8-sig")
-        except Exception:
-            try:
-                return p.read_text(encoding="cp1251")
-            except Exception as e:
-                self._log(f"⚠ Не удалось прочитать промт: {p} ({e})", "warn")
-                get_logger().warning(f"prompt load failed {p}: {e}")
-                return ""
+        last_err = None
+        for cand in candidates:
+            for enc in ("utf-8-sig", "cp1251"):
+                try:
+                    text = cand.read_text(encoding=enc)
+                    self._prompt_loaded_path = str(cand)
+                    return text
+                except FileNotFoundError as e:
+                    last_err = e
+                    break
+                except Exception as e:
+                    last_err = e
+                    continue
+        self._prompt_loaded_path = ""
+        self._log(
+            f"⚠ Не удалось прочитать промт: {prompt_path} "
+            f"(искали: {', '.join(str(c) for c in candidates)})", "warn")
+        get_logger().warning(f"prompt load failed {candidates}: {last_err}")
+        return ""
 
     def _apply_workers(self):
         if self._running:
@@ -16196,7 +16262,7 @@ class App(tk.Tk):
                         break
                     pages_now = pdf_page_count(pdf_file)
                     if (not page_limit or not pages_now or pages_now <= page_limit
-                            or limit_mode == "split"
+                            or limit_mode in ("split", "none")
                             or size_now <= PDF_SIZE_MIN + 1e-6):
                         break
                     new_size = max(
@@ -16232,6 +16298,18 @@ class App(tk.Tk):
                 # v1.54: проверяем именно текстовый слой — от него зависит,
                 # насколько корректно PDF прочитает ИИ/OCR.
                 tl = pdf_text_layer_report(pdf_file)
+                # v1.56: контроль переносов — строки не должны вылезать за поля.
+                ov = pdf_text_overflow(pdf_file, margin_cm=pdf_preset["margin"])
+                if ov:
+                    if ov["overflow"]:
+                        self._log(
+                            f"⚠ Переносы: {ov['overflow']} симв. за правым полем "
+                            f"(макс. x {ov['max_x']:.1f} при {ov['limit']:.1f})", "warn")
+                    else:
+                        self._log(
+                            f"↔ Переносы: строки в пределах полей "
+                            f"(макс. x {ov['max_x']:.1f} из {ov['limit']:.1f})", "info")
+
                 if tl:
                     num = f"{tl['chars']:,}".replace(",", " ")
                     if tl["empty_pages"] or tl["bad_chars"]:
@@ -17048,6 +17126,14 @@ class App(tk.Tk):
                 # v1.54: аудит целостности (пропуски в нумерации «ч. N»).
                 check_and_report_integrity(general_lines, "Общие правила")
                 prompt_text = self._load_prompt_text()
+                if prompt_text:
+                    self._log(
+                        f"📝 Промт: {len(prompt_text):,} симв. "
+                        f"({self._prompt_loaded_path})".replace(",", " "), "info")
+                else:
+                    self._log(
+                        "⚠ Промт не загружен — документы будут без промта "
+                        "(проверьте prompt_path в config.json)", "warn")
                 em.step_state(s_lines, "done", f"{len(general_lines)} {plural(len(general_lines), 'общая строка', 'общие строки', 'общих строк')}")
 
                 s_docx = em.step_added(pid, "Формирование DOCX-файлов", "📄")

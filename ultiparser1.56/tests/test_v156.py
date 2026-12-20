@@ -2251,6 +2251,47 @@ class TestV156DocumentSplit(unittest.TestCase):
             _, _, r, _ = tp.get_charbox(i)
             self.assertLessEqual(r, right_margin + 2.0)
 
+    def test_limit_mode_none(self):
+        m = self.m
+        self.assertIn("none", m.PDF_LIMIT_MODES)
+        self.assertEqual(m.PDF_LIMIT_MODES["none"], "ничего не делать")
+
+        class _P:
+            def load_config(self):
+                return {"pdf_limit_mode": "none"}
+
+        app = m.App.__new__(m.App)
+        app.project = _P()
+        cfg = m.App._pdf_settings_from_config(app)
+        self.assertEqual(cfg["limit_mode"], "none")
+
+    def test_prompt_inherited_when_config_has_no_flag(self):
+        """Старый конфиг без ключа prompt: ЗБ всё равно получает промт."""
+        m = self.m
+        cfg = {"document_plan": {"items": [
+            {"name": "Устав LSPD", "match": ["устав департамента полиции"]},
+            {"name": "Законодательная база", "section": ["законодательная база"]},
+        ]}}
+        plan = m.document_plan_from_config(cfg)
+        flags = {it["name"]: it["prompt"] for it in plan["items"]}
+        self.assertTrue(flags["Законодательная база"])
+        self.assertFalse(flags["Устав LSPD"])
+
+    def test_pdf_text_overflow_helper(self):
+        try:
+            import pypdfium2  # noqa: F401
+        except Exception:
+            self.skipTest("pypdfium2 не установлен")
+        m = self.m
+        out = Path("/tmp/_v156_overflow.pdf")
+        self.addCleanup(lambda: out.unlink(missing_ok=True))
+        self.assertTrue(m.build_pdf_from_text(
+            "Проверка переносов строк. " * 500, out, size=5, columns=1,
+            margin_cm=0.8))
+        ov = m.pdf_text_overflow(out, margin_cm=0.8)
+        self.assertIsNotNone(ov)
+        self.assertEqual(ov["overflow"], 0)
+
     def test_split_mode_constants(self):
         m = self.m
         self.assertEqual(m.DOCUMENTS_MODE_SPLIT, "split")
