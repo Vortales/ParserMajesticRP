@@ -5412,6 +5412,12 @@ def _pdf_paragraphs(text: str) -> list:
         r"Примечание|Исключение|Комментарий|ч\.)\s)",
         "\n\n", t)
     t = re.sub(r"\n{2,}", "\n\n", t)
+    # v1.56: «куча» (docx после flatten) — ни одного перевода строки. Такой
+    # текст рисуем как есть: общий поток, без искусственных разрывов перед
+    # «Статья N», чтобы PDF/ENC были той же кучей, что и docx.
+    if "\n" not in t:
+        return [t.strip()] if t.strip() else []
+
     # v1.56: в «схлопнутом» docx (одна куча) переносов нет — начинаем новую
     # строку перед «Статья N», «Глава IV», «Приложение № …» и т.п., чтобы
     # ИИ находил статью по номеру, а не в середине строки.
@@ -8162,9 +8168,19 @@ def strip_box_drawing_chars(s: str) -> str:
     return s.replace("━", "")
 
 
+# v1.56: символы, которых нет в Arial, — в PDF они пропадали («Глава .»).
+# Римские цифры-лигатуры переводим в обычные латинские, звёздочки — в «•».
+_ROMAN_UPPER = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"]
+_GLYPH_MAP = {chr(0x2160 + i): r for i, r in enumerate(_ROMAN_UPPER)}
+_GLYPH_MAP.update({chr(0x2170 + i): r.lower() for i, r in enumerate(_ROMAN_UPPER)})
+_GLYPH_MAP.update({"\u2605": "•", "\u2043": "•", "\u2011": "-"})
+
+
 def normalize_text(s):
     s = strip_box_drawing_chars(s)
     s = re.sub(r'\s+', ' ', s)
+    if any(ch in s for ch in _GLYPH_MAP):
+        s = s.translate(str.maketrans(_GLYPH_MAP))
     return s.strip()
 
 

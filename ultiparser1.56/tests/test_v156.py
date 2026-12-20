@@ -2271,12 +2271,25 @@ class TestV156DocumentSplit(unittest.TestCase):
         # «_» в ссылках при схлопывании не вычищается.
         self.assertIn("a_b_c", d1.paragraphs[0].text)
 
-    def test_pdf_paragraphs_split_flat_text(self):
+    def test_pdf_paragraphs_keep_heap(self):
+        """Схлопнутый текст (без «\\n») остаётся одной кучей."""
         m = self.m
         parts = m._pdf_paragraphs(
             "Статья 1. Первая. Статья 2. Вторая. Глава II. Третья.")
+        self.assertEqual(len(parts), 1)
+
+    def test_pdf_paragraphs_split_structured_text(self):
+        m = self.m
+        parts = m._pdf_paragraphs(
+            "Статья 1. Первая.\nСтатья 2. Вторая.\nГлава II. Третья.")
         self.assertGreaterEqual(len(parts), 3)
         self.assertTrue(any(p.startswith("Статья 2.") for p in parts))
+
+    def test_glyph_normalization(self):
+        m = self.m
+        self.assertEqual(m.normalize_text("Глава Ⅰ. Пункт Ⅴ"), "Глава I. Пункт V")
+        self.assertIn("•", m.normalize_text("★ метка"))
+        self.assertEqual(m.normalize_text("а\u2011б"), "а-б")
 
     def test_pdf_from_flat_docx_wraps(self):
         try:
