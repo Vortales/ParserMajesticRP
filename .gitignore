@@ -15,3 +15,8 @@ ultiparser1.51/ocr_lab_refs.json
 ultiparser1.52/logs/
 ultiparser1.52/ocr_profile.json
 ultiparser1.52/ocr_lab_refs.json
+
+# Выпуск 1.55 — рабочие логи и профиль OCR
+ultiparser1.55/logs/
+ultiparser1.55/ocr_profile.json
+ultiparser1.55/ocr_lab_refs.json
