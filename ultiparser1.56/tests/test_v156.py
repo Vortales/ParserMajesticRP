@@ -2113,7 +2113,7 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertIn("Los-Santos Police Department - устав - для IAD", names)
         self.assertIn("Sheriff Department - устав - для IAD", names)
         self.assertTrue(any("Регламент подачи обращений" in n for n in names))
-        self.assertIn("Federal Investigation Bureau - устав - для IAD", names)
+        self.assertIn("Federal Investigation Bureau - устав - для ID", names)
         self.assertIn("Government - Законодательная база", names)
 
     def test_plan_from_config_fallback(self):
@@ -2150,7 +2150,7 @@ class TestV156DocumentSplit(unittest.TestCase):
         by_name = {g["name"]: [t["url"] for t in g["threads"]] for g in groups}
         self.assertEqual(by_name["Los-Santos Police Department - устав - для IAD"], ["u1"])
         self.assertEqual(by_name["Sheriff Department - устав - для IAD"], ["u2"])
-        self.assertEqual(by_name["Federal Investigation Bureau - устав - для IAD"], ["u4"])
+        self.assertEqual(by_name["Federal Investigation Bureau - устав - для ID"], ["u4"])
         zb = by_name["Government - Законодательная база"]
         self.assertIn("u5", zb)
         self.assertIn("u6", zb)
@@ -2178,11 +2178,13 @@ class TestV156DocumentSplit(unittest.TestCase):
             {"title": "Устав Департамента полиции"}, item))
         empty = {"name": "y", "match": [], "section": [], "exclude": []}
         self.assertFalse(m.thread_matches_document({"title": "что угодно"}, empty))
-        # раздел ищется и по полному пути (вложенные форумы)
+        # раздел — только непосредственный родитель; вложенные не захватываем
         zb = {"name": "z", "match": [], "section": ["законодательная база"], "exclude": []}
         self.assertTrue(m.thread_matches_document(
-            {"title": "Закон о полиции", "section": "Подфорум",
-             "section_path": "Government / Законодательная база / Подфорум"}, zb))
+            {"title": "Закон о полиции", "section": "Законодательная база"}, zb))
+        self.assertFalse(m.thread_matches_document(
+            {"title": "Закон о полиции", "section": "Отмененные законопроекты",
+             "section_path": "Government / Законодательная база / Отмененные законопроекты"}, zb))
 
     def test_split_mode_constants(self):
         m = self.m

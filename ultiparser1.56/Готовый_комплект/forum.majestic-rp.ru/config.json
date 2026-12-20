@@ -8,7 +8,7 @@
   "/#majestic-rp-memphis.1462"
  ],
  "ocr_min_chars": 150,
- "prompt_path": "C:/Users/G5KC/Downloads/promt 1.60.txt",
+ "prompt_path": "promt.txt",
  "fast_path_enabled": true,
  "auto_check_thread_exclude": [],
  "history_view": {
@@ -125,10 +125,16 @@
     "name": "Government - Прокуратура - Регламент подачи обращений в Офис Генерального прокурора штата San-Andreas - для ОГП-IB",
     "match": [
      "регламент подачи обращений"
+    ],
+    "section": [
+     "прокуратура"
+    ],
+    "exclude": [
+     "отменен"
     ]
    },
    {
-    "name": "Federal Investigation Bureau - устав - для IAD",
+    "name": "Federal Investigation Bureau - устав - для ID",
     "match": [
      "устав",
      "federal investigation bureau"

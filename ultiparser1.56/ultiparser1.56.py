@@ -297,8 +297,9 @@ DOCUMENT_PLAN_DEFAULT = {
          "match": ["устав", "sheriff"]},
         {"name": "Government - Прокуратура - Регламент подачи обращений "
                  "в Офис Генерального прокурора штата San-Andreas - для ОГП-IB",
-         "match": ["регламент подачи обращений"]},
-        {"name": "Federal Investigation Bureau - устав - для IAD",
+         "match": ["регламент подачи обращений"],
+         "section": ["прокуратура"], "exclude": ["отменен"]},
+        {"name": "Federal Investigation Bureau - устав - для ID",
          "match": ["устав", "federal investigation bureau"]},
         {"name": "Government - Законодательная база",
          "section": ["законодательная база"], "exclude": ["отменен"]},
@@ -5132,15 +5133,17 @@ def document_plan_from_config(cfg: dict) -> dict:
 def thread_matches_document(thread: dict, item: dict, section: str = "") -> bool:
     """Подходит ли тема под пункт плана (match — все подстроки, section — любая)."""
     title = _doc_norm(thread.get("title", ""))
+    # v1.56: раздел — это непосредственный родитель темы. Полный путь
+    # (section_path) намеренно не используется: иначе «Законодательная база»
+    # захватывает вложенные «Отменённые законопроекты» и жалобы.
     sec = _doc_norm(section or thread.get("section", ""))
-    sec_full = _doc_norm(thread.get("section_path", ""))
     if any(_doc_norm(x) in title for x in item.get("exclude", []) if x):
         return False
     wanted = [_doc_norm(x) for x in item.get("match", []) if x]
     sections = [_doc_norm(x) for x in item.get("section", []) if x]
     if wanted and not all(x in title for x in wanted):
         return False
-    if sections and not any(x in sec or x in sec_full for x in sections):
+    if sections and not any(x in sec for x in sections):
         return False
     # пункт без единого критерия не должен «съедать» все темы
     return bool(wanted or sections)
