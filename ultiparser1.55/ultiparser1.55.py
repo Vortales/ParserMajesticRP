@@ -284,7 +284,6 @@ PDF_ENGINE_DEFAULT = "builtin"   # builtin | word | libreoffice | auto
 PDF_SIZE_MIN = 2.0
 PDF_SIZE_MAX = 12.0
 PDF_AI_PAGE_HINT = 40            # типичный лимит ИИ на один файл
-PDF_PAGE_LIMIT_DEFAULT = 0       # 0 — без лимита страниц
 PDF_LIMIT_MODES = {
     "shrink": "уменьшать кегль",
     "split": "разбивать на части",
@@ -15734,9 +15733,9 @@ class App(tk.Tk):
         if size is None:
             size = float(PDF_PRESETS[preset]["size"])
         try:
-            page_limit = int(cfg.get("pdf_page_limit", PDF_PAGE_LIMIT_DEFAULT) or 0)
+            page_limit = int(cfg.get("pdf_page_limit", 0) or 0)
         except Exception:
-            page_limit = PDF_PAGE_LIMIT_DEFAULT
+            page_limit = 0
         mode = str(cfg.get("pdf_limit_mode", "shrink") or "shrink")
         if mode not in PDF_LIMIT_MODES:
             mode = "shrink"

@@ -2003,11 +2003,6 @@ class TestV155FlexiblePdf(unittest.TestCase):
     def setUpClass(cls):
         cls.m = _load_parser()
 
-    def test_pdf_page_limit_default_exists(self):
-        # Регрессия: константа использовалась в _pdf_settings_from_config.
-        m = self.m
-        self.assertEqual(m.PDF_PAGE_LIMIT_DEFAULT, 0)
-
     def test_pdf_settings_from_config_smoke(self):
         m = self.m
 
