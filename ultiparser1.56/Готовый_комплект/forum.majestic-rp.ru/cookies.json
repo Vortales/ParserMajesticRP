@@ -1,0 +1,132 @@
+[
+  {
+    "domain": ".majestic-rp.ru",
+    "httpOnly": false,
+    "name": "_ym_isad",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "2"
+  },
+  {
+    "domain": ".forum.majestic-rp.ru",
+    "httpOnly": false,
+    "name": "xf_csrf",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "-yL7sy9sbbvw5X8b"
+  },
+  {
+    "domain": "forum.majestic-rp.ru",
+    "expiry": 1827101942,
+    "httpOnly": true,
+    "name": "xf_user",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "707105%2CHn37C_x17vV0lcR4EEN_r0FL-Zb0EkOKwsGq5Bgg"
+  },
+  {
+    "domain": ".majestic-rp.ru",
+    "expiry": 1832344400,
+    "httpOnly": false,
+    "name": "_ga",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": false,
+    "value": "GA1.1.494969210.1795565932"
+  },
+  {
+    "domain": "forum.majestic-rp.ru",
+    "expiry": 1832067148,
+    "httpOnly": false,
+    "name": "R3ACTLB",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": false,
+    "value": "327c8f4bfd30df4c6ef88d6e065eb553"
+  },
+  {
+    "domain": "forum.majestic-rp.ru",
+    "httpOnly": true,
+    "name": "xf_session",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "MJu-VSNU9QFpO6WA_gAJWEenfj4zVuNt"
+  },
+  {
+    "domain": ".forum.majestic-rp.ru",
+    "httpOnly": false,
+    "name": "xf_user",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "707105%2CHn37C_x17vV0lcR4EEN_r0FL-Zb0EkOKwsGq5Bgg"
+  },
+  {
+    "domain": "forum.majestic-rp.ru",
+    "httpOnly": false,
+    "name": "xf_csrf",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "7GeyFFl2-JpngKIB"
+  },
+  {
+    "domain": ".majestic-rp.ru",
+    "httpOnly": false,
+    "name": "_ym_uid",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "1797169615814089863"
+  },
+  {
+    "domain": ".majestic-rp.ru",
+    "httpOnly": false,
+    "name": "_ym_d",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "1797169615"
+  },
+  {
+    "domain": ".majestic-rp.ru",
+    "expiry": 1832344400,
+    "httpOnly": false,
+    "name": "_ga_319PFF93QY",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": false,
+    "value": "GS2.1.s1797784400$o27$g0$t1797784400$j60$l0$h0"
+  },
+  {
+    "domain": ".majestic-rp.ru",
+    "httpOnly": false,
+    "name": "mdd",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "0"
+  },
+  {
+    "domain": ".forum.majestic-rp.ru",
+    "httpOnly": false,
+    "name": "xf_session",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "jb4gouBEwCc3c8y9NzzkMy3ei7CV1Gk4"
+  },
+  {
+    "domain": ".forum.majestic-rp.ru",
+    "httpOnly": false,
+    "name": "R3ACTLB",
+    "path": "/",
+    "sameSite": "Lax",
+    "secure": true,
+    "value": "327c8f4bfd30df4c6ef88d6e065eb553"
+  }
+]

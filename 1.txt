@@ -1,0 +1,5 @@
+Los-Santos Police Department - устав - для IAD
+Sheriff Department - устав - для IAD
+Government - Прокуратура - Регламент подачи обращений в Офис Генерального прокурора штата San-Andreas - для ОГП/IB
+Government - Законодательная база - единый файл (постоянный). (Отмененные законопроекты игнорировать)
+Federal Investigation Bureau - устав - для ID
