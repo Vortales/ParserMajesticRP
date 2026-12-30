@@ -2310,6 +2310,84 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertIsNotNone(ov)
         self.assertEqual(ov["overflow"], 0)
 
+    def test_rebuild_document_from_selected_topics(self):
+        """Этап 4: состав документа из манифеста и пересборка по темам."""
+        import json
+        import tempfile
+        import docx as _docx
+
+        m = self.m
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            docs = root / "Серверы" / "Memphis" / "Документы"
+            docs.mkdir(parents=True)
+            topics = root / "Темы"
+            topics.mkdir()
+
+            items = [("Тема один", "Статья 1. Первая."),
+                     ("Тема два", "Статья 2. Вторая.")]
+            threads = []
+            for i, (title, text) in enumerate(items, 1):
+                url = f"https://forum.majestic-rp.ru/threads/t{i}.{i}/"
+                (topics / (m.safe_name(title) + ".json")).write_text(json.dumps({
+                    "format": "ultiparser-topic/1", "title": title, "url": url,
+                    "posts": [{"blocks": [{"type": "text", "text": text}]}],
+                }, ensure_ascii=False), encoding="utf-8")
+                threads.append({"title": title, "url": url})
+
+            docx_path = docs / "Устав LSPD.docx"
+            docx_path.write_bytes(b"x")
+            self.assertTrue(m.save_documents_manifest(docs, "Memphis", [{
+                "name": "Устав LSPD", "file": docx_path.name, "prompt": False,
+                "threads": threads,
+            }]))
+
+            comp = m.collect_documents_composition(root, ["Memphis"])
+            self.assertEqual(len(comp), 1)
+            self.assertEqual(len(comp[0]["threads"]), 2)
+
+            ok, n = m.rebuild_document_docx(
+                docx_path, [threads[0]], "Memphis",
+                search_dirs=[topics], markup=True)
+            self.assertTrue(ok)
+            self.assertEqual(n, 1)
+
+            text = _docx.Document(str(docx_path)).paragraphs[0].text
+            self.assertIn("Первая", text)
+            self.assertNotIn("Вторая", text)
+            clean = _docx.Document(str(docs / "clean_Устав LSPD.docx"))
+            self.assertGreater(len(clean.paragraphs), 1)
+
+    def test_manifest_recovered_from_clean_docx(self):
+        """Нет _состав.json — состав берётся из clean_<имя>.docx."""
+        import tempfile
+        import docx as _docx
+
+        m = self.m
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            docs = root / "Серверы" / "Memphis" / "Документы"
+            docs.mkdir(parents=True)
+            (docs / "Устав LSPD.docx").write_bytes(b"x")
+            clean = _docx.Document()
+            for ln in ["Устав LSPD", "СЕРВЕР: Majestic РП | Memphis", "",
+                       "тема создана 01.01.2026", "{", "Тема один",
+                       "https://forum.majestic-rp.ru/threads/t1.1/",
+                       "Статья 1. Первая.", "}", "=" * 50,
+                       "тема создана 02.01.2026", "{", "Тема два",
+                       "https://forum.majestic-rp.ru/threads/t2.2/",
+                       "Статья 2. Вторая.", "}"]:
+                clean.add_paragraph(ln)
+            clean.save(str(docs / "clean_Устав LSPD.docx"))
+
+            th = m.manifest_from_clean_docx(docs, "Устав LSPD")
+            self.assertEqual([t["title"] for t in th], ["Тема один", "Тема два"])
+
+            comp = m.collect_documents_composition(root, ["Memphis"])
+            self.assertEqual(len(comp), 1)
+            self.assertEqual(len(comp[0]["threads"]), 2)
+            self.assertFalse(comp[0]["prompt"])
+
     def test_direct_thread_from_url(self):
         """«Выборочно»: прямая ссылка + стартовая страница."""
         m = self.m

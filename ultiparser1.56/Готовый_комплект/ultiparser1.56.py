@@ -6318,6 +6318,186 @@ def build_prompts_archive(out_dir, server_titles) -> Path | None:
         return None
 
 
+# ── v1.56: состав документов (какие темы попадают в .enc) ──────────────────
+DOCS_MANIFEST_NAME = "_состав.json"
+
+
+def documents_manifest_path(docs_dir) -> Path:
+    return Path(docs_dir) / DOCS_MANIFEST_NAME
+
+
+def save_documents_manifest(docs_dir, server_title: str, items: list) -> bool:
+    """Пишет состав документов сервера (этап 3). items — список dict."""
+    try:
+        docs_dir = Path(docs_dir)
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"format": "ultiparser-docs/1", "server": server_title,
+                   "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "documents": items}
+        documents_manifest_path(docs_dir).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception as e:
+        get_logger().warning(f"manifest save failed {docs_dir}: {e}")
+        return False
+
+
+def load_documents_manifest(docs_dir):
+    p = documents_manifest_path(docs_dir)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("documents"), list):
+            return data
+    except Exception as e:
+        get_logger().warning(f"manifest load failed {p}: {e}")
+    return None
+
+
+def manifest_from_clean_docx(docs_dir, name: str) -> list:
+    """v1.56: состав темы из clean_<имя>.docx, если манифеста ещё нет.
+
+    В clean-копии каждая тема записана как:
+        тема создана <дата>
+        {
+        <название>
+        <url>
+    Достаточно пары «название + ссылка» после строки «{».
+    """
+    clean = Path(docs_dir) / ("clean_" + safe_name(name) + ".docx")
+    if not clean.is_file():
+        return []
+    try:
+        doc = Document(str(clean))
+    except Exception:
+        return []
+    paras = [(p.text or "").strip() for p in doc.paragraphs]
+    threads = []
+    i = 0
+    while i < len(paras) - 2:
+        if paras[i] == "{":
+            title, url = paras[i + 1], paras[i + 2]
+            if url.startswith("http") and "/threads/" in url:
+                threads.append({"title": title, "url": url})
+                i += 3
+                continue
+        i += 1
+    return threads
+
+
+def collect_documents_composition(out_dir, server_titles) -> list:
+    """Состав документов всех выбранных серверов для окна этапа 4."""
+    out_dir = Path(out_dir)
+    result = []
+    for title in server_titles or []:
+        docs_dir = out_dir / "Серверы" / (safe_name(title) or "server") / DOCUMENTS_DIRNAME
+        if not docs_dir.is_dir():
+            continue
+        man = load_documents_manifest(docs_dir)
+        if not man:
+            # v1.56: манифеста нет (документы собраны раньше) — восстанавливаем
+            # состав из clean_<имя>.docx.
+            items = []
+            for p_doc in sorted(docs_dir.glob("*.docx")):
+                if p_doc.name.startswith("clean_"):
+                    continue
+                name = p_doc.stem
+                th = manifest_from_clean_docx(docs_dir, name)
+                if th:
+                    items.append({
+                        "name": name,
+                        "file": p_doc.name,
+                        "prompt": name.strip().lower().startswith("законодательная"),
+                        "threads": th,
+                    })
+            if not items:
+                continue
+            man = {"server": title, "documents": items}
+        for item in man.get("documents") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name") or ""
+            docx = docs_dir / (safe_name(name) + ".docx")
+            if not docx.is_file():
+                continue
+            threads = [t for t in (item.get("threads") or [])
+                       if isinstance(t, dict) and t.get("url")]
+            if not threads:
+                continue
+            result.append({
+                "server": man.get("server") or title,
+                "docs_dir": docs_dir,
+                "docx": docx,
+                "name": name,
+                "prompt": bool(item.get("prompt")),
+                "threads": threads,
+            })
+    return result
+
+
+def topic_search_dirs(out_dir, docs_dir=None) -> list:
+    """Где искать JSON тем: <Результаты>/Темы, темы сервера и вложенные."""
+    dirs = []
+    bases = [Path(out_dir)]
+    if docs_dir:
+        bases.append(Path(docs_dir).parent)
+    for base in bases:
+        try:
+            cands = [base / TOPICS_SUBDIR]
+            cands += [p for p in base.glob("**/" + TOPICS_SUBDIR) if p.is_dir()]
+        except Exception:
+            cands = []
+        for c in cands:
+            try:
+                if c.is_dir() and c.resolve() not in [d.resolve() for d in dirs]:
+                    dirs.append(c)
+            except Exception:
+                pass
+    return dirs
+
+
+def rebuild_document_docx(docx_path, threads, server_title: str, *, prompt_text: str = "",
+                          markup: bool = True, search_dirs=None,
+                          topic_filters=None, abbreviations=None, telegraph=None,
+                          ocr_min_global: int = 0):
+    """v1.56: пересобирает <имя>.docx и clean_<имя>.docx из выбранных тем.
+
+    Возвращает (ok, добавлено_тем). Текст берётся из JSON тем, формат — как
+    на этапе 3 (куча + clean).
+    """
+    docx_path = Path(docx_path)
+    dirs = search_dirs or []
+    cache = {}
+    order = []
+    for t in threads or []:
+        title = t.get("title", "")
+        found_path, data = find_topic_json_for_thread(dirs, t)
+        if not data:
+            get_logger().warning(f"rebuild {docx_path.name}: нет JSON темы {title}")
+            continue
+        key = norm_thread_url(t.get("url") or (data or {}).get("url", ""))
+        cache[key] = data
+        order.append({"url": key, "title": (data or {}).get("title") or title})
+
+    if not order:
+        return False, 0
+
+    lines = threads_to_lines(order, cache, topic_filters=topic_filters,
+                             abbreviations=abbreviations, telegraph=telegraph,
+                             ocr_min_global=ocr_min_global)
+    header = [docx_path.stem, f"СЕРВЕР: {server_title}", ""]
+    doc_lines = header + lines
+    if markup:
+        doc_lines = markup_document_lines(doc_lines)
+
+    doc = build_selective_docx(prompt_text, doc_lines, flat=True)
+    doc.save(docx_path)
+    clean = build_selective_docx(prompt_text, doc_lines, flat=False)
+    clean.save(docx_path.with_name("clean_" + docx_path.name), clean=True)
+    return True, len(order)
+
+
 class Project:
     def __init__(self, root_url: str):
         host = urlparse(root_url).netloc or "forum"
@@ -11756,6 +11936,127 @@ class SelectiveParserWindow(tk.Toplevel):
         self.destroy()
 
 
+class DocumentCompositionDialog(tk.Toplevel):
+    """v1.56: этап 4 — какие темы попадут в каждый .enc.
+
+    Дерево: документ -> его темы с галочками. Снятая галочка у темы убирает
+    её из <имя>.docx / clean_ / .pdf / .enc при пересборке. Если снять все
+    темы документа — он не собирается вовсе.
+    """
+
+    def __init__(self, parent, composition):
+        super().__init__(parent)
+        self.title("📦 Состав документов для PDF/ENC")
+        self.configure(bg=C["panel"])
+        self.geometry("900x620")
+        self.minsize(720, 460)
+        self.transient(parent)
+        self.result = None
+        self._composition = composition or []
+        self._vars = {}        # iid -> BooleanVar
+        self._doc_of = {}      # iid -> doc dict (для строк документа)
+        self._topic_of = {}    # iid -> (doc dict, idx)
+
+        tk.Label(self, text="Снимите галочки с тем, которые не должны попасть в файл.\n"
+                            "Пустой документ не собирается.",
+                 bg=C["panel"], fg=C["sub"], font=("Segoe UI", 9), justify="left",
+                 anchor="w").pack(fill="x", padx=12, pady=(8, 4))
+
+        wrap = tk.Frame(self, bg=C["panel"], padx=12)
+        wrap.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(wrap, style="FM.Treeview", selectmode="browse",
+                                 show="tree headings")
+        self.tree["columns"] = ("check",)
+        self.tree.heading("#0", text="Документ / тема")
+        self.tree.heading("check", text="В файле")
+        self.tree.column("#0", width=720, minwidth=400, stretch=True)
+        self.tree.column("check", width=90, minwidth=80, stretch=False, anchor="center")
+        vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+        self.tree.bind("<Button-1>", self._on_click)
+
+        self.v_summary = tk.StringVar(value="")
+        bottom = tk.Frame(self, bg=C["panel"], padx=12, pady=10)
+        bottom.pack(fill="x")
+        tk.Button(bottom, text="☑ Всё", bg=C["accent2"], fg="#ffffff", relief="flat",
+                  font=("Segoe UI", 9), padx=10, cursor="hand2",
+                  command=lambda: self._set_all(True)).pack(side="left")
+        tk.Button(bottom, text="☐ Ничего", bg=C["panel2"], fg=C["text"], relief="flat",
+                  font=("Segoe UI", 9), padx=10, cursor="hand2",
+                  command=lambda: self._set_all(False)).pack(side="left", padx=6)
+        tk.Label(bottom, textvariable=self.v_summary, bg=C["panel"], fg=C["sub"],
+                 font=("Segoe UI", 9)).pack(side="left", padx=10)
+        tk.Button(bottom, text="✅ Собрать", bg=C["green"], fg="#12121f", relief="flat",
+                  font=("Segoe UI", 9, "bold"), padx=14, cursor="hand2",
+                  command=self._apply).pack(side="right")
+        tk.Button(bottom, text="Отмена", bg=C["panel2"], fg=C["text"], relief="flat",
+                  font=("Segoe UI", 9), padx=12, cursor="hand2",
+                  command=self._cancel).pack(side="right", padx=6)
+
+        self._populate()
+        self.grab_set()
+
+    def _populate(self):
+        for doc in self._composition:
+            iid = self.tree.insert(
+                "", "end", text=f"📄 {doc['name']}  ·  {doc['server']}  ·  тем {len(doc['threads'])}",
+                values=("✅",), open=True)
+            self._vars[iid] = tk.BooleanVar(value=True)
+            self._doc_of[iid] = doc
+            for idx, t in enumerate(doc["threads"]):
+                tiid = self.tree.insert(iid, "end", text=f"     • {t.get('title') or t.get('url')}",
+                                        values=("✅",))
+                self._vars[tiid] = tk.BooleanVar(value=True)
+                self._topic_of[tiid] = (doc, idx)
+        self._update_summary()
+
+    def _on_click(self, event):
+        col = self.tree.identify_column(event.x)
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if col == "#2":  # колонка «В файле»
+            self._toggle(iid, not self._vars[iid].get())
+
+    def _toggle(self, iid, val: bool):
+        self._vars[iid].set(val)
+        self.tree.item(iid, values=("✅" if val else "☐",))
+        for ch in self.tree.get_children(iid):
+            self._toggle(ch, val)
+        self._update_summary()
+
+    def _set_all(self, val: bool):
+        for iid in self.tree.get_children(""):
+            self._toggle(iid, val)
+
+    def _update_summary(self):
+        docs = 0
+        topics = 0
+        for iid, doc in self._doc_of.items():
+            sel = [i for i, _ in enumerate(doc["threads"])
+                   if self._vars[self.tree.get_children(iid)[i]].get()]
+            if sel:
+                docs += 1
+                topics += len(sel)
+        self.v_summary.set(f"Документов: {docs} · тем: {topics}")
+
+    def _apply(self):
+        res = []
+        for iid, doc in self._doc_of.items():
+            children = self.tree.get_children(iid)
+            threads = [doc["threads"][i] for i, ch in enumerate(children)
+                       if self._vars[ch].get()]
+            res.append({"doc": doc, "threads": threads})
+        self.result = res
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+
 class TopicFilterWindow(tk.Toplevel):
     def __init__(self, parent, app):
         super().__init__(parent)
@@ -16505,6 +16806,33 @@ class App(tk.Tk):
             )
             return
 
+        # v1.56: состав .enc — какие темы попадут в каждый документ.
+        composition_changes = []
+        if _servers is None:
+            try:
+                composition = collect_documents_composition(
+                    out_dir, [getattr(sn, "title", "") for sn in selected_servers])
+            except Exception as _ce:
+                composition = []
+                get_logger().warning(f"composition collect: {_ce}")
+            if composition:
+                dlg = DocumentCompositionDialog(self, composition)
+                self.wait_window(dlg)
+                if dlg.result is None:
+                    self._log("↩ Состав документов: отмена", "info")
+                    return
+                for row in dlg.result:
+                    _doc = row["doc"]
+                    _old = [norm_thread_url(t.get("url", "")) for t in _doc["threads"]]
+                    _new = [norm_thread_url(t.get("url", "")) for t in row["threads"]]
+                    if _old != _new:
+                        composition_changes.append({"doc": _doc,
+                                                    "threads": row["threads"]})
+                for _ch in composition_changes:
+                    self._log(
+                        f"📦 «{_ch['doc']['name']}»: тем было "
+                        f"{len(_ch['doc']['threads'])}, стало {len(_ch['threads'])}", "info")
+
         # v1.53: профиль PDF и движок конвертации.
         if _servers is None:
             pdf_cfg = self._ask_pdf_settings()
@@ -16545,6 +16873,59 @@ class App(tk.Tk):
 
             ok_count = 0
             err_count = 0
+
+            # v1.56: пересборка документов с изменённым на этапе 4 составом.
+            if composition_changes:
+                try:
+                    _cfg4 = self.project.load_config() or {}
+                except Exception:
+                    _cfg4 = {}
+                _markup4 = bool(_cfg4.get("doc_markup", True))
+                _filters4 = _cfg4.get("topic_filters", getattr(self, "_topic_filters", []))
+                _abbr4 = _cfg4.get("abbreviations", getattr(self, "_abbreviations", {}))
+                _tel4 = _cfg4.get("telegraph_replacements", getattr(self, "_telegraph", {}))
+                _ocr4 = int(_cfg4.get("ocr_min_chars", 0) or 0)
+                for _ch in composition_changes:
+                    _doc = _ch["doc"]
+                    _docx = Path(_doc["docx"])
+                    if not _ch["threads"]:
+                        self._log(f"🚫 «{_doc['name']}»: все темы сняты — файл не собирается", "warn")
+                        try:
+                            if _docx in docs_to_process:
+                                docs_to_process.remove(_docx)
+                        except Exception:
+                            pass
+                        continue
+                    _dirs = topic_search_dirs(out_dir, _doc["docs_dir"])
+                    _prompt4 = self._load_prompt_text() if _doc.get("prompt") else ""
+                    try:
+                        _ok, _n = rebuild_document_docx(
+                            _docx, _ch["threads"], _doc["server"],
+                            prompt_text=_prompt4, markup=_markup4, search_dirs=_dirs,
+                            topic_filters=_filters4, abbreviations=_abbr4,
+                            telegraph=_tel4, ocr_min_global=_ocr4)
+                    except Exception as _re:
+                        _ok, _n = False, 0
+                        self._log(f"⚠ Пересборка «{_doc['name']}»: {_re}", "warn")
+                    if _ok:
+                        self._log(f"♻ «{_doc['name']}» пересобран: тем {_n}", "ok")
+                        try:
+                            _man = load_documents_manifest(_doc["docs_dir"])
+                            if _man:
+                                for _it in _man.get("documents") or []:
+                                    if _it.get("name") == _doc["name"]:
+                                        _it["threads"] = [
+                                            {"title": t.get("title", ""),
+                                             "url": t.get("url", ""),
+                                             "section": t.get("section", "")}
+                                            for t in _ch["threads"]]
+                                save_documents_manifest(_doc["docs_dir"],
+                                                        _man.get("server", ""),
+                                                        _man.get("documents") or [])
+                        except Exception as _me:
+                            get_logger().warning(f"manifest update: {_me}")
+                    else:
+                        self._log(f"⚠ «{_doc['name']}»: не удалось пересобрать (нет JSON тем?)", "warn")
 
             for docx_file in docs_to_process:
                 if self._abort.is_set():
@@ -17502,6 +17883,7 @@ class App(tk.Tk):
                         groups, rest = group_threads_into_documents(lst, plan_cfg, sn.title)
                         docs_dir = server_dir / DOCUMENTS_DIRNAME
                         docs_dir.mkdir(parents=True, exist_ok=True)
+                        manifest_items = []   # v1.56: состав для этапа 4
                         for g in groups:
                             g_lines = threads_to_lines(
                                 g["threads"], cache,
@@ -17532,7 +17914,23 @@ class App(tk.Tk):
                             self._log(
                                 f"✅ Сохранён: {gpath} — тем {len(g['threads'])}", "ok")
                             self._log(f"✅ Сохранён: {cpath}", "ok")
+                            manifest_items.append({
+                                "name": g["name"],
+                                "file": gpath.name,
+                                "prompt": bool(g.get("prompt")),
+                                "threads": [
+                                    {"title": t.get("title", ""),
+                                     "url": t.get("url", ""),
+                                     "section": t.get("section", "")}
+                                    for t in (g.get("threads") or [])
+                                ],
+                            })
                             ok_count += 1
+                        if manifest_items:
+                            if save_documents_manifest(docs_dir, sn.title, manifest_items):
+                                self._log(
+                                    f"🧾 Состав документов: {documents_manifest_path(docs_dir)}",
+                                    "debug")
                         built = {g["name"] for g in groups}
                         for it in plan_cfg["items"]:
                             if it["name"] not in built:
