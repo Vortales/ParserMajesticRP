@@ -2109,6 +2109,36 @@ def norm_url(url: str) -> str:
     """Ключ для дедупликации: lower, без слеша, без query/fragment."""
     return url.rstrip("/").lower().split("?")[0].split("#")[0]
 
+def direct_thread_from_url(raw: str, page_from: int = 1):
+    """v1.56: «Выборочно» — тема из прямой ссылки и стартовая страница.
+
+    Принимает /threads/<slug>.<id>[/page-N][/post-<id>], относительный путь
+    или ссылку без схемы. Возвращает {"url", "title"} или None.
+    """
+    u = (raw or "").strip()
+    if not u:
+        return None
+    if u.startswith("/"):
+        u = urljoin(FORUM_BASE_URL, u)
+    elif not re.match(r"^https?://", u, re.I):
+        u = "https://" + u
+    path = urlparse(u).path or ""
+    if "/threads/" not in path.lower():
+        return None
+    base_url = u.split("#")[0].split("?")[0]
+    base_url = re.sub(r"/post-\d+/?$", "", base_url)
+    base_url = re.sub(r"/page-\d+/?$", "", base_url).rstrip("/")
+    if "/threads/" not in base_url.lower():
+        return None
+    try:
+        page = max(1, int(page_from or 1))
+    except Exception:
+        page = 1
+    url = base_url if page <= 1 else f"{base_url}/page-{page}"
+    slug = base_url.rsplit("/", 1)[-1] or "Тема"
+    return {"url": url, "title": slug, "direct": True}
+
+
 def norm_thread_url(url: str) -> str:
     """
     Нормализует URL темы для дедупликации.
@@ -3103,7 +3133,7 @@ def el_to_blocks(el, base: str = ""):
 
 def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, max_pages: int = 10000,
                          emitter=None, parent_id=None, initial_html=None, single_page_only: bool = False,
-                         on_page=None):
+                         on_page=None, end_page=None):
     base = base_of(thread["url"])
     posts, url = [], thread["url"]
     em = emitter
@@ -3125,6 +3155,9 @@ def parse_thread_content(http: HttpClient, thread: dict, first_post_only: bool, 
         # Раньше номер инкрементировался, а next_page_url() звался с корнем
         # сайта — из-за этого на последней странице цикл уходил на page-4.
         current_page_num = _page_number_of(url)
+        # v1.56: «Выборочно» — прямая ссылка с диапазоном страниц «с N по M».
+        if end_page and current_page_num > int(end_page):
+            break
         _page_key = (norm_thread_url(url), current_page_num)
         if _page_key in visited_pages:
             break
@@ -10358,6 +10391,32 @@ class SelectiveParserWindow(tk.Toplevel):
                                 font=("Segoe UI", 9), cursor="hand2")
         r_from.pack(side="left", padx=4)
 
+        # v1.56: прямая ссылка на тему + диапазон страниц «с … по …»
+        r6 = tk.Frame(top, bg=C["panel"])
+        r6.pack(fill="x", pady=2)
+        tk.Label(r6, text="🔗 Прямая ссылка:", bg=C["panel"], fg=C["text"],
+                 font=("Segoe UI", 9, "bold"), width=18, anchor="w").pack(side="left")
+        self.v_direct_url = tk.StringVar(value="")
+        e_url = tk.Entry(r6, textvariable=self.v_direct_url, bg=C["entry"], fg=C["text"],
+                         insertbackground=C["text"], relief="flat", highlightthickness=1,
+                         highlightbackground=C["border"], font=("Segoe UI", 9))
+        e_url.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        e_url.bind("<Return>", lambda _e: self._do_run())
+        tk.Label(r6, text="с стр.", bg=C["panel"], fg=C["sub"],
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.v_page_from = tk.StringVar(value="1")
+        tk.Spinbox(r6, from_=1, to=9999, textvariable=self.v_page_from, width=5,
+                   bg=C["entry"], fg=C["text"], buttonbackground=C["panel2"],
+                   font=("Segoe UI", 9), justify="center").pack(side="left", padx=(2, 6))
+        tk.Label(r6, text="по", bg=C["panel"], fg=C["sub"],
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.v_page_to = tk.StringVar(value="0")
+        tk.Spinbox(r6, from_=0, to=9999, textvariable=self.v_page_to, width=5,
+                   bg=C["entry"], fg=C["text"], buttonbackground=C["panel2"],
+                   font=("Segoe UI", 9), justify="center").pack(side="left", padx=(2, 4))
+        tk.Label(r6, text="(0 — до конца)", bg=C["panel"], fg=C["sub"],
+                 font=("Segoe UI", 8)).pack(side="left")
+
         # v1.46.1: настраиваемая пауза перед запросом к форуму
         r5 = tk.Frame(top, bg=C["panel"])
         r5.pack(fill="x", pady=2)
@@ -10639,13 +10698,50 @@ class SelectiveParserWindow(tk.Toplevel):
         except Exception:
             dfs_max_depth = 3
 
+        # v1.56: прямая ссылка (можно без галочек в дереве)
+        direct_raw = (self.v_direct_url.get() if hasattr(self, "v_direct_url") else "").strip()
+        direct_thr = None
+        direct_end_page = None
+        _pf, _pt = 1, 0
+        if direct_raw:
+            try:
+                _pf = max(1, int(str(self.v_page_from.get()).strip() or 1))
+            except Exception:
+                _pf = 1
+            try:
+                _pt = max(0, int(str(self.v_page_to.get()).strip() or 0))
+            except Exception:
+                _pt = 0
+            if _pt and _pt < _pf:
+                messagebox.showwarning("Страницы", "Конечная страница меньше начальной.")
+                return
+            direct_thr = direct_thread_from_url(direct_raw, _pf)
+            if not direct_thr:
+                messagebox.showwarning(
+                    "Ссылка",
+                    "Нужна ссылка на тему форума:\n"
+                    "https://forum.majestic-rp.ru/threads/имя.12345/\n"
+                    "(можно с /page-3 или /post-123)")
+                return
+            direct_end_page = _pt or None
+
         selected = self._collect_selected_threads()
+        if direct_thr is not None:
+            selected = [(dict(direct_thr), True)] + list(selected)
+            _rng = f"стр. {_pf}" + (f"–{_pt}" if _pt else " до конца")
+            self.app._log(f"🔗 Прямая ссылка: {direct_thr['url']} ({_rng})", "info")
         if not selected:
             messagebox.showinfo(
                 "Нет выбранных тем",
-                "Отметьте галочками [Выбор] хотя бы одну тему или раздел с темами."
+                "Отметьте галочками [Выбор] хотя бы одну тему или раздел с темами,\n"
+                "либо укажите прямую ссылку на тему."
             )
             return
+
+        # Диапазон страниц действует только на тему из прямой ссылки.
+        direct_end_by_norm = {}
+        if direct_thr is not None and direct_end_page:
+            direct_end_by_norm[norm_thread_url(direct_thr["url"])] = direct_end_page
 
         # v1.35: Проверяем транспорт (быстрый путь/браузер) точно так же, как на Этапе 3
         self.app.http.fast_enabled = self.app.v_fast.get() if hasattr(self.app, "v_fast") else True
@@ -11299,6 +11395,11 @@ class SelectiveParserWindow(tk.Toplevel):
                 # v1.45: связанные темы DFS (Иск №97, Решение ВС и т.п.) всегда
                 # парсим целиком — требование «каждый привязанный топик полностью».
                 _pm = "full" if is_child else page_mode_val
+                # v1.56: тема из прямой ссылки — сохраняем /page-N в URL,
+                # иначе стартовая страница потеряется (parse_thread_content
+                # пойдёт с первой). Конец диапазона — end_page.
+                if thr.get("direct") and not is_child:
+                    _pm = "from_page"
 
                 if has_page_suffix:
                     if _pm == "full":
@@ -11456,9 +11557,14 @@ class SelectiveParserWindow(tk.Toplevel):
                                     "debug")
                             return self._abort.is_set()
 
+                        _end_page = None
+                        if not is_child and direct_end_by_norm:
+                            _end_page = direct_end_by_norm.get(
+                                norm_thread_url(thr.get("url") or effective_url))
                         data = parse_thread_content(
                             self.app.http, thr_for_parse, fpo, initial_html=raw_html,
-                            single_page_only=is_single_page, on_page=_on_page)
+                            single_page_only=is_single_page, on_page=_on_page,
+                            end_page=_end_page)
                         # Посты уже накоплены конвейером (с дедупликацией по post_id)
                         if data and pipe_posts:
                             data["posts"] = pipe_posts

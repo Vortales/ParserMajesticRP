@@ -2310,6 +2310,65 @@ class TestV156DocumentSplit(unittest.TestCase):
         self.assertIsNotNone(ov)
         self.assertEqual(ov["overflow"], 0)
 
+    def test_direct_thread_from_url(self):
+        """«Выборочно»: прямая ссылка + стартовая страница."""
+        m = self.m
+        t = m.direct_thread_from_url(
+            "https://forum.majestic-rp.ru/threads/ustav-lspd.3747460/", 1)
+        self.assertEqual(t["url"], "https://forum.majestic-rp.ru/threads/ustav-lspd.3747460")
+        self.assertTrue(t["direct"])
+
+        t = m.direct_thread_from_url(
+            "https://forum.majestic-rp.ru/threads/ustav-lspd.3747460/page-5", 2)
+        self.assertTrue(t["url"].endswith("/page-2"))
+
+        t = m.direct_thread_from_url(
+            "https://forum.majestic-rp.ru/threads/ustav-lspd.3747460/post-123?x=1#p", 3)
+        self.assertTrue(t["url"].endswith("/page-3"))
+        self.assertNotIn("/post-", t["url"])
+
+        t = m.direct_thread_from_url("forum.majestic-rp.ru/threads/a.1", 1)
+        self.assertEqual(t["url"], "https://forum.majestic-rp.ru/threads/a.1")
+        self.assertIsNone(m.direct_thread_from_url(
+            "https://forum.majestic-rp.ru/forums/razdel.5/", 1))
+
+    def test_parse_thread_content_end_page(self):
+        """Диапазон страниц: с указанной по указанную."""
+        m = self.m
+
+        class FakeHTTP:
+            def __init__(self):
+                self.calls = []
+
+            def get(self, url, retries=2, emitter=None, parent_id=None):
+                self.calls.append(m._page_number_of(url))
+                return self._page(m._page_number_of(url))
+
+            def get_cookies(self):
+                return {}
+
+            @staticmethod
+            def _page(n, total=5):
+                nxt = (f'<a class="pageNav-jump pageNav-jump--next" '
+                       f'href="/threads/test.1/page-{n+1}">Next</a>') if n < total else ""
+                return (f'<html><head><title>Тест</title></head><body>'
+                        f'<h1 class="p-title-value">Тестовая тема</h1>'
+                        f'<div class="block-body"><article class="message" data-content="post-{n}">'
+                        f'<div class="message-userContent"><div class="bbWrapper">Пост {n}.</div>'
+                        f'</div></article></div>{nxt}<!-- ' + "x" * 600 + ' --></body></html>')
+
+        http = FakeHTTP()
+        data = m.parse_thread_content(
+            http, {"url": "https://forum.majestic-rp.ru/threads/test.1/page-2",
+                   "title": "Тест"}, False, end_page=3)
+        self.assertEqual(http.calls, [2, 3])
+        self.assertEqual(int(data.get("pages_processed") or 0), 2)
+
+        http2 = FakeHTTP()
+        m.parse_thread_content(
+            http2, {"url": "https://forum.majestic-rp.ru/threads/test.1/", "title": "Тест"}, False)
+        self.assertEqual(http2.calls, [1, 2, 3, 4, 5])
+
     def test_prompts_folder_names(self):
         m = self.m
         self.assertEqual(m.prompts_folder_names("Законодательная база"), ("ПРОМТ", "ЗБ"))
